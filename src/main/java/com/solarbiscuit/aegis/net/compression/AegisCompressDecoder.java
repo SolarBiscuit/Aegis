@@ -45,7 +45,13 @@ public class AegisCompressDecoder extends MessageToMessageDecoder<ByteBuf> {
         if (!in.isReadable()) {
             return;
         }
-        int claimed = VarInts.read(in);
+        int claimed;
+        try {
+            claimed = VarInts.read(in);
+        } catch (IndexOutOfBoundsException | DecoderException e) {
+            // The frame ends inside the size VarInt, or the VarInt is longer than 5 bytes.
+            throw reject(ctx, Offence.BAD_COMPRESSION, "Badly compressed packet - bad size field");
+        }
         if (claimed == 0) {
             out.add(in.retainedSlice());
             return;

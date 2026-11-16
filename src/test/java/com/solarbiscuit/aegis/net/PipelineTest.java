@@ -227,6 +227,19 @@ class PipelineTest {
     }
 
     @Test
+    void truncatedOrOverlongSizeFieldIsABadCompressionHeader() {
+        // A frame holding only an unfinished VarInt used to surface as an IndexOutOfBoundsException, and a size field
+        // longer than 5 bytes as "VarInt too big": both closed the connection without counting as an offence.
+        byte[][] frames = {{(byte) 0x80}, {(byte) 0xFF, (byte) 0xFF, (byte) 0xFF, (byte) 0xFF, (byte) 0xFF, (byte) 0xFF}};
+        for (byte[] frame : frames) {
+            EmbeddedChannel dec = compressionChannel(256, PacketFlow.CLIENTBOUND);
+            DecoderException e = assertThrows(DecoderException.class, () -> dec.writeInbound(Unpooled.wrappedBuffer(frame)));
+            assertTrue(e.getMessage() != null && e.getMessage().contains("bad size field"), String.valueOf(e));
+            dec.finishAndReleaseAll();
+        }
+    }
+
+    @Test
     void claimedSizeAboveTheLimitIsRejected() {
         EmbeddedChannel dec = compressionChannel(256, PacketFlow.CLIENTBOUND);
         DecoderException e = assertThrows(DecoderException.class,

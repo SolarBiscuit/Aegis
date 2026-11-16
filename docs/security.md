@@ -21,7 +21,12 @@ likes (server-list pings, half-finished logins) and keep all of them busy. Aegis
 - Offences that ban: a malformed frame length, a frame above the limit (before login: vanilla's 2 MiB), a compressed
   packet with an impossible header or a size it cannot have (decompression bomb), and a zlib stream that asks for a
   preset dictionary.
-- Each refusal is logged once a minute per address and reason, with a count. A flood cannot fill the console.
+- Each refusal is logged once a minute per address and reason, with a count. For logging, as for the limits, an
+  IPv6 address counts as its /64, so cycling through addresses does not produce more lines. A flood cannot fill the
+  console.
+- Trusted addresses are never banned or logged, even with `security.connectionThrottle=false`.
+- `security.trustedAddresses` takes full IP addresses only (`10.0.0.1`, not the shorthand `10.1`) and never looks
+  anything up in DNS. Invalid entries are skipped with a warning at startup.
 
 ### Proxies, load balancers and NAT
 

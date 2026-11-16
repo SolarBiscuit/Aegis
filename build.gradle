@@ -97,7 +97,10 @@ dependencies {
     minecraft "net.minecraftforge:forge:${minecraft_version}-${forge_version}"
     annotationProcessor 'org.spongepowered:mixin:0.8.5:processor'
 
-    implementation "com.velocitypowered:velocity-native:${velocityNativeVersion}"
+    // Not transitive: velocity-native 3.4.0 asks for Netty 4.2.7 and Guava, and Gradle would upgrade Minecraft's Netty
+    // 4.1.82 to 4.2.7 for compiling, tests and the dev runs. In the game both come from Minecraft (Netty 4.1.82,
+    // Guava 31.1), so dev and tests must use those too.
+    implementation("com.velocitypowered:velocity-native:${velocityNativeVersion}") { transitive = false }
     minecraftLibrary("com.velocitypowered:velocity-native:${velocityNativeVersion}") { transitive = false }
     jarJar("com.velocitypowered:velocity-native:[${velocityNativeVersion},4.0)") {
         transitive = false

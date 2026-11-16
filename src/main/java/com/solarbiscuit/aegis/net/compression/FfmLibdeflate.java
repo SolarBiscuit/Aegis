@@ -88,6 +88,34 @@ public final class FfmLibdeflate implements VelocityCompressor {
         return "libdeflate " + VERSION + " (FFM)";
     }
 
+    /** {@code Files.move}, replaceable in tests. */
+    interface Mover {
+        void move(Path from, Path to) throws IOException;
+    }
+
+    /**
+     * Moves the freshly written {@code tmp} to {@code target} and checks the result. When two JVMs start at the same
+     * moment, the other one may have put an identical copy there first and loaded it; Windows then refuses to replace
+     * it, and that copy is used. Lives outside {@link Lib}, which would load the library when touched.
+     */
+    static Path place(Path tmp, Path target, byte[] bytes, Mover mover) throws IOException {
+        try {
+            mover.move(tmp, target);
+        } catch (IOException e) {
+            if (!sameBytes(target, bytes)) {
+                throw e;
+            }
+        }
+        if (!sameBytes(target, bytes)) {
+            throw new IOException(target + " does not match the bundled library");
+        }
+        return target;
+    }
+
+    private static boolean sameBytes(Path file, byte[] bytes) throws IOException {
+        return Files.isRegularFile(file) && Arrays.equals(Files.readAllBytes(file), bytes);
+    }
+
     @Override
     public void inflate(ByteBuf source, ByteBuf destination, int uncompressedSize) throws DataFormatException {
         ensureOpen();
@@ -208,14 +236,11 @@ public final class FfmLibdeflate implements VelocityCompressor {
             Path tmp = Files.createTempFile(dir, "libdeflate-", ".tmp");
             try {
                 Files.write(tmp, bytes);
-                Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+                return place(tmp, target, bytes,
+                        (from, to) -> Files.move(from, to, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE));
             } finally {
                 Files.deleteIfExists(tmp);
             }
-            if (!Arrays.equals(Files.readAllBytes(target), bytes)) {
-                throw new IOException(target + " does not match the bundled library");
-            }
-            return target;
         }
 
         static long allocCompressor(int level) {

@@ -12,6 +12,9 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.NoSuchElementException;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.LockSupport;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Supplier;
@@ -19,12 +22,16 @@ import java.util.zip.DataFormatException;
 
 import org.junit.jupiter.api.Test;
 
+import com.solarbiscuit.aegis.net.cipher.AegisCipherDecoder;
+import com.solarbiscuit.aegis.net.cipher.AegisCipherEncoder;
+import com.solarbiscuit.aegis.net.cipher.CipherInstaller;
 import com.solarbiscuit.aegis.net.compression.AegisCompressDecoder;
 import com.solarbiscuit.aegis.net.compression.AegisCompressEncoder;
 import com.solarbiscuit.aegis.net.compression.CompressionInstaller;
 import com.solarbiscuit.aegis.net.flush.FlushControl;
 import com.velocitypowered.natives.compression.JavaVelocityCompressor;
 import com.velocitypowered.natives.compression.VelocityCompressor;
+import com.velocitypowered.natives.encryption.VelocityCipher;
 import com.velocitypowered.natives.util.BufferPreference;
 
 import io.netty.buffer.ByteBuf;
@@ -85,8 +92,7 @@ class ConnectionFixesTest {
             // What ServerLoginPacketListenerImpl.handleAcceptedLogin does from the server thread: each Connection.send
             // becomes one event loop task.
             if (fixed) {
-                ch.eventLoop().execute(() -> ch.writeAndFlush("compression"));
-                LoginCompressionOrder.afterQueuedWrites(ch, () -> recorder.compressionOn.set(true));
+                LoginCompressionOrder.sendThenEnable(ch, () -> ch.writeAndFlush("compression"), () -> recorder.compressionOn.set(true));
             } else {
                 ch.eventLoop().execute(() -> ch.writeAndFlush("compression").addListener(f -> recorder.compressionOn.set(true)));
             }
@@ -111,12 +117,53 @@ class ConnectionFixesTest {
         assertEquals(List.of("compression:plain", "profile:compressed"), login(true));
     }
 
+    /**
+     * A client that answers the moment Set Compression reaches it: the earliest its reply can be read is the next event
+     * loop task after the write.
+     */
+    private static final class ReplyingSocket extends ChannelOutboundHandlerAdapter {
+        final AtomicBoolean compressionOn = new AtomicBoolean();
+        final CompletableFuture<Boolean> replyReadWithCompression = new CompletableFuture<>();
+
+        @Override
+        public void write(ChannelHandlerContext ctx, Object msg, ChannelPromise promise) {
+            if ("compression".equals(msg)) {
+                ctx.executor().execute(() -> this.replyReadWithCompression.complete(this.compressionOn.get()));
+            }
+            ReferenceCountUtil.release(msg);
+            promise.setSuccess();
+        }
+    }
+
+    @Test
+    void clientReplyRightAfterSetCompressionIsDecompressed() throws Exception {
+        DefaultEventLoopGroup group = new DefaultEventLoopGroup(1);
+        try {
+            Channel ch = new LocalChannel();
+            ReplyingSocket socket = new ReplyingSocket();
+            ch.pipeline().addLast(socket);
+            group.register(ch).sync();
+            // From the server thread, as handleAcceptedLogin does. Up to 0.5.3 the write and the compression switch were
+            // two tasks, and on the first login the server thread was slow between queueing them (class loading): the
+            // reply was read in between. Now the switch is part of the write's task, however slow the caller is.
+            LoginCompressionOrder.sendThenEnable(ch, () -> ch.writeAndFlush("compression"), () -> {
+                LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(20)); // slow first-use class loading
+                socket.compressionOn.set(true);
+            });
+            assertTrue(socket.replyReadWithCompression.get(5, TimeUnit.SECONDS), "the reply was read before decompression was on");
+            ch.close().sync();
+        } finally {
+            group.shutdownGracefully().sync();
+        }
+    }
+
     @Test
     void onTheEventLoopCompressionIsTurnedOnInline() {
         EmbeddedChannel ch = new EmbeddedChannel();
         AtomicBoolean on = new AtomicBoolean();
-        LoginCompressionOrder.afterQueuedWrites(ch, () -> on.set(true));
-        assertTrue(on.get());
+        AtomicBoolean sent = new AtomicBoolean();
+        LoginCompressionOrder.sendThenEnable(ch, () -> sent.set(true), () -> on.set(sent.get()));
+        assertTrue(on.get(), "both ran inline, send first");
         assertFalse(ch.finish());
     }
 
@@ -203,6 +250,78 @@ class ConnectionFixesTest {
         assertEquals(0, compressors.closed.get(), "the decoder that did get added still uses it");
         ch.close();
         assertEquals(1, compressors.closed.get());
+        assertFalse(ch.finish());
+    }
+
+    // ---- cipher install never leaks a native cipher (0.5.4) ----
+
+    /** A cipher that does nothing but count close() calls, standing in for velocity-native's OpenSSL cipher. */
+    private static final class CountingCipher implements VelocityCipher {
+        final AtomicInteger closed = new AtomicInteger();
+
+        @Override
+        public void process(ByteBuf source) {
+        }
+
+        @Override
+        public BufferPreference preferredBufferType() {
+            return BufferPreference.DIRECT_PREFERRED;
+        }
+
+        @Override
+        public void close() {
+            this.closed.incrementAndGet();
+        }
+    }
+
+    private static EmbeddedChannel framed(boolean withPrepender) {
+        EmbeddedChannel ch = new EmbeddedChannel();
+        ch.pipeline().addLast("splitter", new ChannelDuplexHandler());
+        if (withPrepender) {
+            ch.pipeline().addLast("prepender", new ChannelDuplexHandler());
+        }
+        return ch;
+    }
+
+    @Test
+    void ciphersAreInstalledAndFreedOnClose() {
+        CountingCipher dec = new CountingCipher();
+        CountingCipher enc = new CountingCipher();
+        EmbeddedChannel ch = framed(true);
+        assertTrue(CipherInstaller.install(ch, dec, enc));
+        assertInstanceOf(AegisCipherDecoder.class, ch.pipeline().get("decrypt"));
+        assertInstanceOf(AegisCipherEncoder.class, ch.pipeline().get("encrypt"));
+        assertEquals(0, dec.closed.get() + enc.closed.get());
+        ch.close();
+        assertEquals(1, dec.closed.get());
+        assertEquals(1, enc.closed.get());
+        assertFalse(ch.finish());
+    }
+
+    @Test
+    void failedCipherInstallClosesBothAndLeavesNoHalfPipeline() {
+        CountingCipher dec = new CountingCipher();
+        CountingCipher enc = new CountingCipher();
+        EmbeddedChannel ch = framed(false); // no "prepender": adding "encrypt" throws after "decrypt" was added
+        assertFalse(CipherInstaller.install(ch, dec, enc));
+        assertNull(ch.pipeline().get("decrypt"), "never decrypt without encrypt");
+        assertNull(ch.pipeline().get("encrypt"));
+        assertEquals(1, dec.closed.get());
+        assertEquals(1, enc.closed.get());
+        ch.close();
+        assertEquals(1, dec.closed.get(), "closed exactly once");
+        assertFalse(ch.finish());
+    }
+
+    @Test
+    void closedConnectionGetsNoCipher() {
+        CountingCipher dec = new CountingCipher();
+        CountingCipher enc = new CountingCipher();
+        EmbeddedChannel ch = framed(true);
+        ch.close();
+        assertFalse(CipherInstaller.install(ch, dec, enc));
+        assertEquals(1, dec.closed.get());
+        assertEquals(1, enc.closed.get());
         assertFalse(ch.finish());
     }
 

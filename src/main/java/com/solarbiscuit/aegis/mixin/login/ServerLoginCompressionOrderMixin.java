@@ -29,7 +29,6 @@ public abstract class ServerLoginCompressionOrderMixin {
             return;
         }
         int threshold = compression.getCompressionThreshold();
-        connection.send(packet);
-        LoginCompressionOrder.afterQueuedWrites(channel, () -> connection.setupCompression(threshold, true));
+        LoginCompressionOrder.sendThenEnable(channel, () -> connection.send(packet), () -> connection.setupCompression(threshold, true));
     }
 }

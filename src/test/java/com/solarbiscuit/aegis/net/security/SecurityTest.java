@@ -3,9 +3,11 @@ package com.solarbiscuit.aegis.net.security;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.net.InetAddress;
+import java.time.Duration;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -124,6 +126,45 @@ class SecurityTest {
         assertThrows(IllegalArgumentException.class, () -> Cidr.parse("example.com"), "never a DNS lookup");
         assertThrows(IllegalArgumentException.class, () -> Cidr.parse("cafe"), "hex word, not an address");
         assertThrows(IllegalArgumentException.class, () -> Cidr.parse("10.0.0.0/33"));
+        assertThrows(IllegalArgumentException.class, () -> Cidr.parse("10.0.0.0/x"));
+        assertTrue(Cidr.parse("::ffff:192.0.2.1").contains(ip("192.0.2.1")), "IPv4-mapped IPv6 is the IPv4 address");
+    }
+
+    @Test
+    void malformedNumericAddressesAreRejectedWithoutDns() {
+        // "10.1" used to be expanded to 10.0.0.1 by InetAddress, and "999.1.1.1" went to a DNS lookup (~100 ms on
+        // Windows) before failing.
+        assertTimeoutPreemptively(Duration.ofMillis(50), () -> {
+            for (String s : new String[] {"999.1.1.1", "10.1", "10.0.0.256", "1.2.3.4.5", "2001:db8::g", "10.0.0.0/8/8"}) {
+                assertThrows(IllegalArgumentException.class, () -> Cidr.parse(s), s);
+            }
+        });
+    }
+
+    @Test
+    void trustedAddressesAreExemptWithoutAThrottle() throws Exception {
+        List<Cidr> trusted = List.of(Cidr.parse("10.0.0.0/8"));
+        assertTrue(ConnectionThrottle.isExempt(ip("10.1.2.3"), trusted));
+        assertTrue(ConnectionThrottle.isExempt(ip("127.0.0.1"), List.of()));
+        assertFalse(ConnectionThrottle.isExempt(ip("203.0.113.7"), trusted));
+    }
+
+    @Test
+    void logIsRateLimitedPerSlash64() throws Exception {
+        SecurityLog log = new SecurityLog(null, this.now::get, 100);
+        for (int i = 1; i <= 10_000; i++) {
+            log.record(ip("2001:db8:1:2:0:0:" + Integer.toHexString(i >>> 16) + ":" + Integer.toHexString(i & 0xFFFF)), Offence.BANNED, null);
+        }
+        assertEquals(1, log.consoleKeys(), "one /64, one reason: one limiter");
+    }
+
+    @Test
+    void logMemoryIsBoundedDuringAFlood() throws Exception {
+        SecurityLog log = new SecurityLog(null, this.now::get, 100);
+        for (int i = 0; i < 2_000; i++) {
+            log.record(ip("198.18." + (i >>> 8) + "." + (i & 0xFF)), Offence.THROTTLE_RATE, null);
+        }
+        assertTrue(log.consoleKeys() <= 100, "distinct addresses within one interval: " + log.consoleKeys());
     }
 
     @Test

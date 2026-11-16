@@ -29,6 +29,7 @@ public final class Security {
 
     private static volatile boolean initialised;
     private static ConnectionThrottle throttle; // null = throttle off
+    private static List<ConnectionThrottle.Cidr> trusted = List.of();
     private static SecurityLog log;
 
     private Security() {
@@ -42,18 +43,20 @@ public final class Security {
             if (initialised) {
                 return;
             }
-            if (Features.CONNECTION_THROTTLE) {
-                List<ConnectionThrottle.Cidr> trusted = new ArrayList<>();
-                for (String part : AegisConfig.trustedAddresses.split(",")) {
-                    if (part.isBlank()) {
-                        continue;
-                    }
-                    try {
-                        trusted.add(ConnectionThrottle.Cidr.parse(part));
-                    } catch (IllegalArgumentException e) {
-                        LOGGER.warn("security.trustedAddresses: ignoring '{}' ({})", part.trim(), e.getMessage());
-                    }
+            // Parsed even with the throttle off: the security log (and so fail2ban) must skip trusted addresses too.
+            List<ConnectionThrottle.Cidr> parsed = new ArrayList<>();
+            for (String part : AegisConfig.trustedAddresses.split(",")) {
+                if (part.isBlank()) {
+                    continue;
                 }
+                try {
+                    parsed.add(ConnectionThrottle.Cidr.parse(part));
+                } catch (IllegalArgumentException e) {
+                    LOGGER.warn("security.trustedAddresses: ignoring '{}' ({})", part.trim(), e.getMessage());
+                }
+            }
+            trusted = List.copyOf(parsed);
+            if (Features.CONNECTION_THROTTLE) {
                 throttle = new ConnectionThrottle(AegisConfig.throttleConnections, AegisConfig.throttleWindowSeconds * 1000L,
                         AegisConfig.maxPendingPerAddress, AegisConfig.offenceBanSeconds * 1000L, trusted, System::currentTimeMillis);
             }
@@ -139,10 +142,10 @@ public final class Security {
         if (address == null) {
             return;
         }
-        ConnectionThrottle t = throttle;
-        if (address.isLoopbackAddress() || (t != null && t.isExempt(address))) {
+        if (ConnectionThrottle.isExempt(address, trusted)) {
             return; // loopback / trusted: neither banned nor logged (behind a proxy this would be the proxy)
         }
+        ConnectionThrottle t = throttle;
         if (reason.bans && t != null) {
             t.ban(address);
         }

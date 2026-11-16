@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/logo/aegis-banner.png" alt="Aegis: faster, safer networking for Minecraft Forge 1.20.1" width="100%">
+  <img src="docs/logo/aegis-banner.png" alt="Aegis logo, a server rack behind a purple shield with four arrows: faster, safer networking for Minecraft Forge 1.20.1" width="100%">
 </p>
 
 # Aegis
@@ -106,10 +106,14 @@ Figures are from PipelineBench, the project's microbenchmark: 20,000 packets, mi
 | 0.2.x | Login compression ordering, compressor leak, read timeout scope, flush safety net, chunk lookup guard |
 | 0.3.0 | Connection throttle, offence bans, block log, fail2ban files |
 | 0.4.0 | Java 25 audit, libdeflate on Windows via FFM |
-| 0.5.x (current: 0.5.3) | Rename from Axial, new logo |
-| Next | Broadcast memoisation†, gated on instrumentation |
+| 0.5.x (current: 0.5.5) | Rename from Axial, rack + shield logo. 0.5.4: security log and trusted-address fixes, cipher install guards, concurrent libdeflate extraction, truncated-VarInt offence. 0.5.5: banner, icons and mod-list icon redrawn around the rack + shield mark; RatPack 2.9 re-vetted |
+| Next: phase 0 | Instrumentation: per-packet-type byte and compression counters, outbound queue high-water, `/aegis stats` |
+| Next: phase 1 | Backpressure-aware chunk pacing (nearest first, 3×3 never deferred)†, slow-reader outbound guard |
+| Next: phase 2 | Compress repeated content once: broadcast and shared chunk packets, identical join payloads (recipes, tags, registries)† |
+| Next: phase 3 | Serverbound packet-rate limiter, with limits set from phase 0 data |
+| Next: phase 4 | Far-viewer entity update interval† (research) |
 
-Each release has a measure-first gate. An item that fails it is dropped and recorded in the changelog. No dates are committed.
+Details, gates and the proposals that were rejected (and why): [`docs/networking-roadmap.md`](docs/networking-roadmap.md). Each release has a measure-first gate. An item that fails it is dropped and recorded in the changelog. No dates are committed.
 
 Not planned:
 

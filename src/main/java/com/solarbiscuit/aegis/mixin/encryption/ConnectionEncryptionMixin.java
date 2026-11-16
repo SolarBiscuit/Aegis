@@ -13,9 +13,8 @@ import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 import com.solarbiscuit.aegis.net.NativeSupport;
+import com.solarbiscuit.aegis.net.cipher.CipherInstaller;
 import com.solarbiscuit.aegis.net.cipher.EncryptionKeyHolder;
-import com.solarbiscuit.aegis.net.cipher.AegisCipherDecoder;
-import com.solarbiscuit.aegis.net.cipher.AegisCipherEncoder;
 import com.velocitypowered.natives.encryption.VelocityCipher;
 
 import io.netty.channel.Channel;
@@ -64,9 +63,9 @@ public abstract class ConnectionEncryptionMixin implements EncryptionKeyHolder {
             aegis$LOGGER.warn("Falling back to vanilla encryption for {}: {}", this.channel.remoteAddress(), t.toString());
             return;
         }
-        this.encrypted = true;
-        this.channel.pipeline().addBefore("splitter", "decrypt", new AegisCipherDecoder(decryption));
-        this.channel.pipeline().addBefore("prepender", "encrypt", new AegisCipherEncoder(encryption));
-        ci.cancel();
+        if (CipherInstaller.install(this.channel, decryption, encryption)) {
+            this.encrypted = true;
+            ci.cancel();
+        }
     }
 }

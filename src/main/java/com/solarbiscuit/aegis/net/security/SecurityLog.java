@@ -30,6 +30,10 @@ import org.apache.logging.log4j.Logger;
  * fail2ban or CrowdSec can act on it:
  * {@code 2026-11-05T13:40:00+0100 reason=OVERSIZED_FRAME ip=203.0.113.7 count=1 detail="..."}</li>
  * </ul>
+ * "Address" means what the throttle counts: an IPv4 address or an IPv6 /64, so cycling through the addresses of one
+ * /64 does not get a line each. The line still names the address of the event that wrote it. At most {@code maxKeys}
+ * address + reason pairs are remembered per map; beyond that (a flood from more addresses than that inside one
+ * interval) the rest share one limiter, so memory stays bounded and those events are still counted.
  */
 public final class SecurityLog {
     private static final Logger LOGGER = LogManager.getLogger("Aegis");
@@ -41,16 +45,29 @@ public final class SecurityLog {
 
     private final LongSupplier clock;
     private final Path file;
+    private final int maxKeys;
     private final ConcurrentHashMap<String, Limiter> console = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, Limiter> fileLimits = new ConcurrentHashMap<>();
+    private final Limiter consoleOverflow = new Limiter();
+    private final Limiter fileOverflow = new Limiter();
     private final BlockingQueue<String> queue = new LinkedBlockingQueue<>(4096);
     private volatile Thread writer;
     private volatile boolean hintShown;
 
     /** {@code file} null = console only. */
     public SecurityLog(Path file, LongSupplier clock) {
+        this(file, clock, MAX_KEYS);
+    }
+
+    /** {@code maxKeys}: addresses + reasons remembered per limiter map (tests use a small value). */
+    SecurityLog(Path file, LongSupplier clock, int maxKeys) {
         this.file = file;
         this.clock = clock;
+        this.maxKeys = maxKeys;
+    }
+
+    int consoleKeys() {
+        return this.console.size();
     }
 
     /** Counts repeats of one address + reason and says when the next line is due. */
@@ -78,8 +95,8 @@ public final class SecurityLog {
     public void record(InetAddress address, Offence reason, String detail) {
         long now = this.clock.getAsLong();
         String ip = address.getHostAddress();
-        String key = reason.name() + ' ' + ip;
-        int n = limiter(this.console, key, now, CONSOLE_INTERVAL_MILLIS).hit(now, CONSOLE_INTERVAL_MILLIS);
+        String key = reason.name() + ' ' + ConnectionThrottle.key(address).getHostAddress();
+        int n = limiter(this.console, this.consoleOverflow, key, now, CONSOLE_INTERVAL_MILLIS).hit(now, CONSOLE_INTERVAL_MILLIS);
         if (n > 0) {
             LOGGER.warn("Connection from {} refused/closed: {}{}{}", ip, reason, n > 1 ? " (" + n + " times since the last message)" : "",
                     detail == null || detail.isEmpty() ? "" : " - " + detail);
@@ -90,18 +107,21 @@ public final class SecurityLog {
             }
         }
         if (this.file != null) {
-            int m = limiter(this.fileLimits, key, now, FILE_INTERVAL_MILLIS).hit(now, FILE_INTERVAL_MILLIS);
+            int m = limiter(this.fileLimits, this.fileOverflow, key, now, FILE_INTERVAL_MILLIS).hit(now, FILE_INTERVAL_MILLIS);
             if (m > 0) {
                 enqueue(line(OffsetDateTime.now().truncatedTo(ChronoUnit.SECONDS), reason, ip, m, detail));
             }
         }
     }
 
-    private Limiter limiter(ConcurrentHashMap<String, Limiter> map, String key, long now, long interval) {
+    private Limiter limiter(ConcurrentHashMap<String, Limiter> map, Limiter overflow, String key, long now, long interval) {
         Limiter l = map.get(key);
         if (l == null) {
-            if (map.size() >= MAX_KEYS) {
+            if (map.size() >= this.maxKeys) {
                 map.entrySet().removeIf(e -> e.getValue().idle(now, interval));
+                if (map.size() >= this.maxKeys) {
+                    return overflow; // nothing idle to drop: do not grow during a flood
+                }
             }
             l = map.computeIfAbsent(key, k -> new Limiter());
         }

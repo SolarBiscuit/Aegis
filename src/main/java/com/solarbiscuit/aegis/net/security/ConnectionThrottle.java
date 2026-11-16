@@ -8,6 +8,8 @@ import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.LongSupplier;
 
+import com.google.common.net.InetAddresses;
+
 /**
  * Per-address limits for connections that have not logged in yet (handshake, server-list ping, login). Vanilla 1.20.1
  * has none, so one address can open sockets as fast as it likes and keep every one of them in the login phase.
@@ -61,10 +63,15 @@ public final class ConnectionThrottle {
 
     /** Whether {@code address} is never limited (loopback or trusted). */
     public boolean isExempt(InetAddress address) {
+        return isExempt(address, this.trusted);
+    }
+
+    /** Whether {@code address} is loopback or inside one of {@code trusted}. Also used with the throttle off. */
+    public static boolean isExempt(InetAddress address, List<Cidr> trusted) {
         if (address.isLoopbackAddress() || address.isAnyLocalAddress()) {
             return true;
         }
-        for (Cidr c : this.trusted) {
+        for (Cidr c : trusted) {
             if (c.contains(address)) {
                 return true;
             }
@@ -206,15 +213,12 @@ public final class ConnectionThrottle {
             String t = text.trim();
             int slash = t.indexOf('/');
             String host = slash < 0 ? t : t.substring(0, slash);
-            if (!host.matches("[0-9.]+") && !(host.contains(":") && host.matches("[0-9A-Fa-f:.]+"))) {
-                throw new IllegalArgumentException("not an IP address: " + text); // never a DNS lookup
-            }
-            byte[] addr;
-            try {
-                addr = InetAddress.getByName(host).getAddress();
-            } catch (UnknownHostException e) {
+            if (!InetAddresses.isInetAddress(host)) {
+                // Strict literal check: InetAddress.getByName expands shorthand ("10.1" = 10.0.0.1) and sends anything it
+                // cannot parse ("999.1.1.1") to DNS.
                 throw new IllegalArgumentException("not an IP address: " + text);
             }
+            byte[] addr = InetAddresses.forString(host).getAddress();
             int bits = addr.length * 8;
             int prefix = slash < 0 ? bits : Integer.parseInt(t.substring(slash + 1).trim());
             if (prefix < 0 || prefix > bits) {
