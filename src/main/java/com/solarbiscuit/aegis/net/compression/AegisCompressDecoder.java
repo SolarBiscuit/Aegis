@@ -4,6 +4,7 @@ import java.util.List;
 
 import com.solarbiscuit.aegis.net.Limits;
 import com.solarbiscuit.aegis.net.NativeSupport;
+import com.solarbiscuit.aegis.net.QuietDecoderException;
 import com.solarbiscuit.aegis.net.VarInts;
 import com.solarbiscuit.aegis.net.security.Offence;
 import com.solarbiscuit.aegis.net.security.Security;
@@ -30,14 +31,19 @@ import net.minecraft.network.protocol.PacketFlow;
 public class AegisCompressDecoder extends MessageToMessageDecoder<ByteBuf> {
     private final SharedCompressor compressor;
     private final PacketFlow receiving;
-    private int threshold;
-    private boolean validate;
+    /**
+     * Threshold and validate flag as one value, so a packet never sees the new threshold with the old flag: setupCompression
+     * may change them from outside the event loop.
+     */
+    private volatile Settings settings;
+
+    private record Settings(int threshold, boolean validate) {
+    }
 
     public AegisCompressDecoder(SharedCompressor compressor, PacketFlow receiving, int threshold, boolean validate) {
         this.compressor = compressor;
         this.receiving = receiving;
-        this.threshold = threshold;
-        this.validate = validate;
+        this.settings = new Settings(threshold, validate);
     }
 
     @Override
@@ -59,8 +65,9 @@ public class AegisCompressDecoder extends MessageToMessageDecoder<ByteBuf> {
         if (claimed < 0) {
             throw reject(ctx, Offence.BAD_COMPRESSION, "Badly compressed packet - negative size " + claimed);
         }
-        if (this.validate && claimed < this.threshold) {
-            throw reject(ctx, Offence.BAD_COMPRESSION, "Badly compressed packet - size of " + claimed + " is below server threshold of " + this.threshold);
+        Settings settings = this.settings;
+        if (settings.validate() && claimed < settings.threshold()) {
+            throw reject(ctx, Offence.BAD_COMPRESSION, "Badly compressed packet - size of " + claimed + " is below server threshold of " + settings.threshold());
         }
         int max = Limits.maxInboundUncompressed(this.receiving, ctx.channel());
         if (claimed > max) {
@@ -103,17 +110,19 @@ public class AegisCompressDecoder extends MessageToMessageDecoder<ByteBuf> {
         }
     }
 
-    /** Reports an offence when this is a server receiving from a client, and returns the exception to throw. */
+    /**
+     * Reports an offence when this is a server receiving from a client, and returns the exception to throw (without a
+     * stack trace: the message names the problem, and hostile input should not cost a stack walk).
+     */
     private DecoderException reject(ChannelHandlerContext ctx, Offence offence, String message) {
         if (this.receiving == PacketFlow.SERVERBOUND) {
             Security.offence(ctx.channel(), offence, message);
         }
-        return new DecoderException(message);
+        return new QuietDecoderException(message);
     }
 
     public void setThreshold(int threshold, boolean validate) {
-        this.threshold = threshold;
-        this.validate = validate;
+        this.settings = new Settings(threshold, validate);
     }
 
     @Override

@@ -15,7 +15,8 @@ likes (server-list pings, half-finished logins) and keep all of them busy. Aegis
 | `security.offenceBanSeconds` | 60 | An address that sends something no real client sends is refused for this long. 0 = never ban. |
 | `security.trustedAddresses` | empty | Addresses or CIDR blocks that are never limited, e.g. `203.0.113.7, 10.0.0.0/8, 2001:db8::/32`. |
 
-- Over a limit, the connection is closed as soon as it opens. Nothing of it is decoded.
+- Over a limit, the connection is closed as soon as it opens, with a TCP reset rather than a normal close, so a flood
+  of refused connections leaves no TIME_WAIT entries on the server. Nothing of it is decoded.
 - Loopback (`127.0.0.1`, `::1`) is never limited, so a proxy or a status bot on the same machine is never affected.
 - IPv6 addresses count per /64, the block one host or household usually gets.
 - Offences that ban: a malformed frame length, a frame above the limit (before login: vanilla's 2 MiB), a compressed
@@ -24,6 +25,13 @@ likes (server-list pings, half-finished logins) and keep all of them busy. Aegis
 - Each refusal is logged once a minute per address and reason, with a count. For logging, as for the limits, an
   IPv6 address counts as its /64, so cycling through addresses does not produce more lines. A flood cannot fill the
   console.
+- The log remembers at most 16,384 address + reason pairs. A flood from more addresses than that within a minute is
+  still counted, under one shared line, and costs the same small amount per connection however large it gets (before
+  0.6.0 each new address scanned every remembered one).
+- The throttle tracks at most 65,536 addresses (IPv4, or IPv6 /64) at once, so its memory stays bounded. Beyond that,
+  new addresses are let in without a limit until older entries expire (a few seconds after their last connection, or
+  when their ban ends). Nobody is locked out by this; it only means a flood that large is no longer throttled per
+  address. Grouping IPv6 /64s by their /48 when one /48 holds many entries is on the roadmap (H5).
 - Trusted addresses are never banned or logged, even with `security.connectionThrottle=false`.
 - `security.trustedAddresses` takes full IP addresses only (`10.0.0.1`, not the shorthand `10.1`) and never looks
   anything up in DNS. Invalid entries are skipped with a warning at startup.

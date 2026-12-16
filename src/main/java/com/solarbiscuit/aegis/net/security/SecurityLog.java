@@ -16,6 +16,7 @@ import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.LongSupplier;
 
 import org.apache.logging.log4j.LogManager;
@@ -33,7 +34,9 @@ import org.apache.logging.log4j.Logger;
  * "Address" means what the throttle counts: an IPv4 address or an IPv6 /64, so cycling through the addresses of one
  * /64 does not get a line each. The line still names the address of the event that wrote it. At most {@code maxKeys}
  * address + reason pairs are remembered per map; beyond that (a flood from more addresses than that inside one
- * interval) the rest share one limiter, so memory stays bounded and those events are still counted.
+ * interval) the rest share one limiter, so memory stays bounded and those events are still counted. A full map is
+ * scanned for idle entries at most once per interval, so during such a flood each event costs O(1) on its Netty thread
+ * (up to 0.5.5 every event with a new address scanned all {@code maxKeys} entries).
  */
 public final class SecurityLog {
     private static final Logger LOGGER = LogManager.getLogger("Aegis");
@@ -50,6 +53,9 @@ public final class SecurityLog {
     private final ConcurrentHashMap<String, Limiter> fileLimits = new ConcurrentHashMap<>();
     private final Limiter consoleOverflow = new Limiter();
     private final Limiter fileOverflow = new Limiter();
+    private final AtomicLong consoleEvicted = new AtomicLong(Long.MIN_VALUE);
+    private final AtomicLong fileEvicted = new AtomicLong(Long.MIN_VALUE);
+    private final AtomicLong scans = new AtomicLong();
     private final BlockingQueue<String> queue = new LinkedBlockingQueue<>(4096);
     private volatile Thread writer;
     private volatile boolean hintShown;
@@ -68,6 +74,11 @@ public final class SecurityLog {
 
     int consoleKeys() {
         return this.console.size();
+    }
+
+    /** How often a full limiter map was scanned for idle entries (tests). */
+    long scans() {
+        return this.scans.get();
     }
 
     /** Counts repeats of one address + reason and says when the next line is due. */
@@ -96,7 +107,7 @@ public final class SecurityLog {
         long now = this.clock.getAsLong();
         String ip = address.getHostAddress();
         String key = reason.name() + ' ' + ConnectionThrottle.key(address).getHostAddress();
-        int n = limiter(this.console, this.consoleOverflow, key, now, CONSOLE_INTERVAL_MILLIS).hit(now, CONSOLE_INTERVAL_MILLIS);
+        int n = limiter(this.console, this.consoleOverflow, this.consoleEvicted, key, now, CONSOLE_INTERVAL_MILLIS).hit(now, CONSOLE_INTERVAL_MILLIS);
         if (n > 0) {
             LOGGER.warn("Connection from {} refused/closed: {}{}{}", ip, reason, n > 1 ? " (" + n + " times since the last message)" : "",
                     detail == null || detail.isEmpty() ? "" : " - " + detail);
@@ -107,18 +118,24 @@ public final class SecurityLog {
             }
         }
         if (this.file != null) {
-            int m = limiter(this.fileLimits, this.fileOverflow, key, now, FILE_INTERVAL_MILLIS).hit(now, FILE_INTERVAL_MILLIS);
+            int m = limiter(this.fileLimits, this.fileOverflow, this.fileEvicted, key, now, FILE_INTERVAL_MILLIS).hit(now, FILE_INTERVAL_MILLIS);
             if (m > 0) {
                 enqueue(line(OffsetDateTime.now().truncatedTo(ChronoUnit.SECONDS), reason, ip, m, detail));
             }
         }
     }
 
-    private Limiter limiter(ConcurrentHashMap<String, Limiter> map, Limiter overflow, String key, long now, long interval) {
+    private Limiter limiter(ConcurrentHashMap<String, Limiter> map, Limiter overflow, AtomicLong lastEvict, String key, long now, long interval) {
         Limiter l = map.get(key);
         if (l == null) {
             if (map.size() >= this.maxKeys) {
-                map.entrySet().removeIf(e -> e.getValue().idle(now, interval));
+                // Scan at most once per interval, on one thread at a time. Until the next scan, new addresses share the
+                // overflow limiter: their events are still counted, under one line.
+                long last = lastEvict.get();
+                if ((last == Long.MIN_VALUE || now - last >= interval) && lastEvict.compareAndSet(last, now)) {
+                    this.scans.incrementAndGet();
+                    map.entrySet().removeIf(e -> e.getValue().idle(now, interval));
+                }
                 if (map.size() >= this.maxKeys) {
                     return overflow; // nothing idle to drop: do not grow during a flood
                 }

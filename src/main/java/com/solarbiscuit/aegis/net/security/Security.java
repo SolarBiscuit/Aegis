@@ -16,6 +16,7 @@ import com.solarbiscuit.aegis.Features;
 import com.solarbiscuit.aegis.config.AegisConfig;
 
 import io.netty.channel.Channel;
+import io.netty.channel.ChannelOption;
 import io.netty.util.AttributeKey;
 
 /**
@@ -27,21 +28,29 @@ public final class Security {
     /** Set on a connection that counts as pending in the throttle; cleared (once) when it reaches PLAY or closes. */
     private static final AttributeKey<AtomicBoolean> PENDING = AttributeKey.valueOf("aegis_pending");
 
-    private static volatile boolean initialised;
-    private static ConnectionThrottle throttle; // null = throttle off
-    private static List<ConnectionThrottle.Cidr> trusted = List.of();
-    private static SecurityLog log;
+    /**
+     * Everything read from config, published once through this one volatile field, so every thread (Netty threads and the
+     * server thread calling {@link #loggedIn}) sees all of it. Up to 0.5.5 these were plain static fields and loggedIn
+     * read the throttle without going through the volatile flag, a data race.
+     */
+    private static volatile State state;
+
+    /** {@code throttle} null = throttle off. */
+    private record State(ConnectionThrottle throttle, List<ConnectionThrottle.Cidr> trusted, SecurityLog log) {
+    }
 
     private Security() {
     }
 
-    private static void init() {
-        if (initialised) {
-            return;
-        }
+    private static State state() {
+        State s = state;
+        return s != null ? s : init();
+    }
+
+    private static State init() {
         synchronized (Security.class) {
-            if (initialised) {
-                return;
+            if (state != null) {
+                return state;
             }
             // Parsed even with the throttle off: the security log (and so fail2ban) must skip trusted addresses too.
             List<ConnectionThrottle.Cidr> parsed = new ArrayList<>();
@@ -55,13 +64,16 @@ public final class Security {
                     LOGGER.warn("security.trustedAddresses: ignoring '{}' ({})", part.trim(), e.getMessage());
                 }
             }
-            trusted = List.copyOf(parsed);
+            List<ConnectionThrottle.Cidr> trusted = List.copyOf(parsed);
+            ConnectionThrottle throttle = null;
             if (Features.CONNECTION_THROTTLE) {
                 throttle = new ConnectionThrottle(AegisConfig.throttleConnections, AegisConfig.throttleWindowSeconds * 1000L,
                         AegisConfig.maxPendingPerAddress, AegisConfig.offenceBanSeconds * 1000L, trusted, System::currentTimeMillis);
             }
-            log = new SecurityLog(Features.BLOCK_LOG ? logsDir().resolve("aegis-security.log") : null, System::currentTimeMillis);
-            initialised = true;
+            SecurityLog log = new SecurityLog(Features.BLOCK_LOG ? logsDir().resolve("aegis-security.log") : null, System::currentTimeMillis);
+            State s = new State(throttle, trusted, log);
+            state = s;
+            return s;
         }
     }
 
@@ -87,8 +99,8 @@ public final class Security {
      * counts as pending until {@link #loggedIn} or until it closes.
      */
     public static void onConnect(Channel channel) {
-        init();
-        ConnectionThrottle t = throttle;
+        State s = state();
+        ConnectionThrottle t = s.throttle();
         InetAddress address = address(channel);
         if (t == null || address == null) {
             return;
@@ -104,23 +116,36 @@ public final class Security {
                     }
                 });
             }
-            case RATE -> refuse(channel, address, Offence.THROTTLE_RATE);
-            case PENDING -> refuse(channel, address, Offence.THROTTLE_PENDING);
-            case BANNED -> refuse(channel, address, Offence.BANNED);
+            case RATE -> refuse(s, channel, address, Offence.THROTTLE_RATE);
+            case PENDING -> refuse(s, channel, address, Offence.THROTTLE_PENDING);
+            case BANNED -> refuse(s, channel, address, Offence.BANNED);
             case UNTRACKED -> {
             }
         }
     }
 
-    private static void refuse(Channel channel, InetAddress address, Offence reason) {
+    private static void refuse(State s, Channel channel, InetAddress address, Offence reason) {
+        abort(channel);
+        s.log().record(address, reason, null);
+    }
+
+    /**
+     * Closes a refused connection with a TCP reset (SO_LINGER 0) instead of FIN, so the server keeps no TIME_WAIT entry
+     * per refused socket during a connection flood. Still a normal Netty close: the pipeline and Connection see it.
+     */
+    static void abort(Channel channel) {
+        try {
+            channel.config().setOption(ChannelOption.SO_LINGER, 0);
+        } catch (RuntimeException ignored) {
+            // A transport without SO_LINGER (in-memory, embedded): a plain close is fine.
+        }
         channel.close();
-        log.record(address, reason, null);
     }
 
     /** A server connection reached PLAY: it no longer counts against its address's pending limit. */
     public static void loggedIn(Channel channel) {
         AtomicBoolean pending = channel.attr(PENDING).get();
-        ConnectionThrottle t = throttle;
+        ConnectionThrottle t = pending != null ? state().throttle() : null;
         if (pending != null && t != null && pending.getAndSet(false)) {
             InetAddress address = address(channel);
             if (address != null) {
@@ -137,18 +162,18 @@ public final class Security {
         if (!Features.SECURITY_LOG_ANY) {
             return;
         }
-        init();
+        State s = state();
         InetAddress address = address(channel);
         if (address == null) {
             return;
         }
-        if (ConnectionThrottle.isExempt(address, trusted)) {
+        if (ConnectionThrottle.isExempt(address, s.trusted())) {
             return; // loopback / trusted: neither banned nor logged (behind a proxy this would be the proxy)
         }
-        ConnectionThrottle t = throttle;
+        ConnectionThrottle t = s.throttle();
         if (reason.bans && t != null) {
             t.ban(address);
         }
-        log.record(address, reason, detail);
+        s.log().record(address, reason, detail);
     }
 }

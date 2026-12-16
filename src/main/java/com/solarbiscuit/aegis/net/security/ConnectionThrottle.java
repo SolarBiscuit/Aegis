@@ -6,6 +6,7 @@ import java.net.UnknownHostException;
 import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.LongSupplier;
 
 import com.google.common.net.InetAddresses;
@@ -36,7 +37,8 @@ public final class ConnectionThrottle {
     private final List<Cidr> trusted;
     private final LongSupplier clock;
     private final ConcurrentHashMap<InetAddress, Entry> entries = new ConcurrentHashMap<>();
-    private volatile long lastSweep;
+    private final AtomicLong lastSweep;
+    private final AtomicLong sweeps = new AtomicLong();
 
     public ConnectionThrottle(int burst, long windowMillis, int maxPending, long banMillis, List<Cidr> trusted, LongSupplier clock) {
         this.burst = burst;
@@ -45,7 +47,7 @@ public final class ConnectionThrottle {
         this.banMillis = banMillis;
         this.trusted = List.copyOf(trusted);
         this.clock = clock;
-        this.lastSweep = clock.getAsLong();
+        this.lastSweep = new AtomicLong(clock.getAsLong());
     }
 
     private static final class Entry {
@@ -173,12 +175,17 @@ public final class ConnectionThrottle {
         }
     }
 
-    /** Drops addresses that have nothing left to remember, at most once per window. */
+    /**
+     * Drops addresses that have nothing left to remember, at most once per window and on one thread: the thread whose
+     * compare-and-set wins sweeps, the others carry on (up to 0.5.5 several Netty threads could sweep all 65,536 entries
+     * at the same time).
+     */
     private void sweepIfDue(long now) {
-        if (now - this.lastSweep < this.windowMillis) {
+        long last = this.lastSweep.get();
+        if (now - last < this.windowMillis || !this.lastSweep.compareAndSet(last, now)) {
             return;
         }
-        this.lastSweep = now;
+        this.sweeps.incrementAndGet();
         this.entries.entrySet().removeIf(e -> {
             Entry entry = e.getValue();
             synchronized (entry) {
@@ -191,6 +198,10 @@ public final class ConnectionThrottle {
 
     int tracked() {
         return this.entries.size();
+    }
+
+    long sweeps() {
+        return this.sweeps.get();
     }
 
     /** IPv4 as is, IPv6 reduced to its /64. */

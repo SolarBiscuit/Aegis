@@ -142,21 +142,24 @@ public final class NativeSupport {
         }
     }
 
+    /** A new compressor (counted in {@link NativeCounters}); whoever holds it must close it. */
     public static VelocityCompressor newCompressor() {
         compressor();
         int level = AegisConfig.compressionLevel;
         if (!compressorNative) {
             level = Math.min(level, 9);
         }
+        VelocityCompressor created;
         try {
-            return compressorFactory.create(level);
+            created = compressorFactory.create(level);
         } catch (Throwable e) {
-            if (compressorNative) {
-                LOGGER.warn("Native compressor failed to initialise, falling back to Java for this connection: {}", e.toString());
-                return JavaVelocityCompressor.FACTORY.create(Math.min(level, 9));
+            if (!compressorNative) {
+                throw e;
             }
-            throw e;
+            LOGGER.warn("Native compressor failed to initialise, falling back to Java for this connection: {}", e.toString());
+            created = JavaVelocityCompressor.FACTORY.create(Math.min(level, 9));
         }
+        return NativeCounters.counted(created);
     }
 
     /**
@@ -168,9 +171,10 @@ public final class NativeSupport {
         return !"Java".equals(cipherName);
     }
 
+    /** A new cipher (counted in {@link NativeCounters}); whoever holds it must close it. */
     public static VelocityCipher newCipher(boolean encrypt, SecretKey key) throws GeneralSecurityException {
         cipher();
-        return encrypt ? cipherFactory.forEncryption(key) : cipherFactory.forDecryption(key);
+        return NativeCounters.counted(encrypt ? cipherFactory.forEncryption(key) : cipherFactory.forDecryption(key));
     }
 
     public static String compressionName() {

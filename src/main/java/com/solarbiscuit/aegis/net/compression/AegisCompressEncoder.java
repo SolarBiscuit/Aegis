@@ -15,7 +15,8 @@ import io.netty.handler.codec.MessageToByteEncoder;
  */
 public class AegisCompressEncoder extends MessageToByteEncoder<ByteBuf> {
     private final SharedCompressor compressor;
-    private int threshold;
+    /** Volatile: setupCompression may change it from outside the event loop. */
+    private volatile int threshold;
 
     public AegisCompressEncoder(SharedCompressor compressor, int threshold) {
         this.compressor = compressor;

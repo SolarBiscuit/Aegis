@@ -168,6 +168,75 @@ class SecurityTest {
     }
 
     @Test
+    void floodBeyondTheKeyCapScansAtMostOncePerInterval() throws Exception {
+        // Up to 0.5.5 every event with a new address scanned the whole full map (16,384 entries in production) on its
+        // Netty thread: O(maxKeys) per refused connection during a distributed flood.
+        SecurityLog log = new SecurityLog(null, this.now::get, 100);
+        for (int i = 0; i < 5_000; i++) {
+            log.record(ip("198.18." + (i >>> 8) + "." + (i & 0xFF)), Offence.THROTTLE_RATE, null);
+        }
+        assertTrue(log.consoleKeys() <= 100);
+        assertEquals(1, log.scans(), "one scan for the whole flood inside one interval");
+        this.now.addAndGet(SecurityLog.CONSOLE_INTERVAL_MILLIS);
+        log.record(ip("198.19.0.1"), Offence.THROTTLE_RATE, null);
+        assertEquals(2, log.scans(), "a new interval may scan again, and then finds idle entries");
+        assertTrue(log.consoleKeys() <= 100);
+    }
+
+    @Test
+    void onlyOneThreadSweepsPerWindow() throws Exception {
+        ConnectionThrottle t = throttle(List.of());
+        this.now.addAndGet(3000); // a sweep is due
+        int threads = 8;
+        java.util.concurrent.CyclicBarrier start = new java.util.concurrent.CyclicBarrier(threads);
+        java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newFixedThreadPool(threads);
+        try {
+            List<java.util.concurrent.Future<?>> done = new java.util.ArrayList<>();
+            for (int i = 0; i < threads; i++) {
+                int n = i;
+                done.add(pool.submit(() -> {
+                    start.await();
+                    for (int j = 0; j < 100; j++) {
+                        t.tryAccept(ip("203.0.113." + n));
+                    }
+                    return null;
+                }));
+            }
+            for (java.util.concurrent.Future<?> f : done) {
+                f.get();
+            }
+        } finally {
+            pool.shutdownNow();
+        }
+        assertEquals(1, t.sweeps(), "the clock did not move: exactly one sweep");
+    }
+
+    @Test
+    void refusedConnectionsAreResetNotClosedGracefully() throws Exception {
+        // FIN leaves the server a TIME_WAIT entry per refused socket; RST does not. The client sees "Connection reset".
+        io.netty.channel.nio.NioEventLoopGroup group = new io.netty.channel.nio.NioEventLoopGroup(1);
+        try {
+            io.netty.channel.Channel server = new io.netty.bootstrap.ServerBootstrap().group(group)
+                    .channel(io.netty.channel.socket.nio.NioServerSocketChannel.class)
+                    .childHandler(new io.netty.channel.ChannelInboundHandlerAdapter() {
+                        @Override
+                        public void channelActive(io.netty.channel.ChannelHandlerContext ctx) {
+                            Security.abort(ctx.channel());
+                        }
+                    })
+                    .bind(InetAddress.getLoopbackAddress(), 0).sync().channel();
+            int port = ((java.net.InetSocketAddress) server.localAddress()).getPort();
+            try (java.net.Socket client = new java.net.Socket(InetAddress.getLoopbackAddress(), port)) {
+                client.setSoTimeout(5000);
+                assertThrows(java.net.SocketException.class, () -> client.getInputStream().read(), "reset, not end of stream");
+            }
+            server.close().sync();
+        } finally {
+            group.shutdownGracefully().sync();
+        }
+    }
+
+    @Test
     void logLineFormatMatchesTheFail2banFilter() throws Exception {
         String line = SecurityLog.line(OffsetDateTime.of(2026, 11, 5, 13, 40, 0, 0, ZoneOffset.ofHours(1)),
                 Offence.OVERSIZED_FRAME, "203.0.113.7", 3, "a \"quoted\"\nline");

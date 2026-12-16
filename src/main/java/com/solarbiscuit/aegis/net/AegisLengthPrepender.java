@@ -33,13 +33,16 @@ public class AegisLengthPrepender extends Varint21LengthFieldPrepender {
             return;
         }
         int length = buf.readableBytes();
+        ByteBuf header;
         try {
             checkLength(length);
-        } catch (EncoderException e) {
+            header = ctx.alloc().ioBuffer(VarInts.size(length));
+        } catch (Throwable e) {
+            // Netty fails the promise but does not release a message whose write threw; up to 0.5.5 a failed header
+            // allocation (out of direct memory) leaked the whole packet.
             buf.release();
             throw e;
         }
-        ByteBuf header = ctx.alloc().ioBuffer(VarInts.size(length));
         VarInts.write(header, length);
         // The header's own promise is void: if it fails, the frame write right after it fails the same way and
         // reports through the caller's promise.

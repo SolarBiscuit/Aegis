@@ -33,8 +33,9 @@ public abstract class ConnectionFlushMixin {
     @Shadow
     public abstract boolean isMemoryConnection();
 
+    /** Set on the event loop (channelActive), read by the server thread (tick). */
     @Unique
-    private boolean aegis$flushHandled;
+    private volatile boolean aegis$flushHandled;
 
     @Inject(method = "channelActive", at = @At("TAIL"), remap = false)
     private void aegis$addFlushHandler(ChannelHandlerContext ctx, CallbackInfo ci) {

@@ -1,5 +1,7 @@
 package com.solarbiscuit.aegis.server;
 
+import java.util.Arrays;
+
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
@@ -10,7 +12,6 @@ import com.solarbiscuit.aegis.mixin.access.ServerLevelAccessor;
 
 import it.unimi.dsi.fastutil.ints.Int2ObjectMap;
 import it.unimi.dsi.fastutil.ints.Int2ObjectMaps;
-import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.longs.Long2ObjectMap;
 import it.unimi.dsi.fastutil.longs.LongIterator;
 import it.unimi.dsi.fastutil.longs.LongSortedSet;
@@ -20,20 +21,25 @@ import net.minecraft.world.entity.Entity;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.entity.EntitySection;
 
-/** Finds the tracked entities of one chunk through the level's entity sections (one lookup per section). */
+/**
+ * Finds the tracked entities of one chunk through the level's entity sections (one lookup per section), in the order
+ * vanilla's loop over the whole tracker map would meet them (see {@link VanillaOrder}), so the spawn, equipment and
+ * metadata packets go out in vanilla's order as well as being the same packets. Up to 0.5.5 the result was a new hash
+ * map of its own, whose order differed from vanilla's.
+ */
 public final class ChunkEntityLookup {
     private static final Logger LOGGER = LogManager.getLogger("Aegis");
-    private static boolean failed;
+    private static boolean failed; // server thread only
 
     private ChunkEntityLookup() {
     }
 
     /**
-     * The tracked entities whose entity section is in {@code pos}, or null if the lookup is not possible (the caller
-     * then uses the full tracker map, which is always correct).
+     * The tracked entities whose entity section is in {@code pos}, in {@code trackers}' iteration order, or null if the
+     * lookup is not possible (the caller then uses the full tracker map, which is always correct).
      */
     public static Int2ObjectMap<ChunkMap.TrackedEntity> trackedInChunk(ServerLevel level, Int2ObjectMap<ChunkMap.TrackedEntity> trackers, ChunkPos pos) {
-        if (failed) {
+        if (failed || !VanillaOrder.available()) {
             return null;
         }
         try {
@@ -44,7 +50,8 @@ public final class ChunkEntityLookup {
                 return Int2ObjectMaps.emptyMap();
             }
             Long2ObjectMap<EntitySection<?>> sections = storage.aegis$sections();
-            Int2ObjectMap<ChunkMap.TrackedEntity> result = null;
+            int[] ids = new int[16];
+            int count = 0;
             for (LongIterator it = sectionKeys.iterator(); it.hasNext(); ) {
                 EntitySection<?> section = sections.get(it.nextLong());
                 if (section == null) {
@@ -54,15 +61,18 @@ public final class ChunkEntityLookup {
                     if (o instanceof Entity entity) {
                         ChunkMap.TrackedEntity tracked = trackers.get(entity.getId());
                         if (tracked != null && tracked.entity == entity) {
-                            if (result == null) {
-                                result = new Int2ObjectOpenHashMap<>();
+                            if (count == ids.length) {
+                                ids = Arrays.copyOf(ids, count * 2);
                             }
-                            result.put(entity.getId(), tracked);
+                            ids[count++] = entity.getId();
                         }
                     }
                 }
             }
-            return result != null ? result : Int2ObjectMaps.emptyMap();
+            if (count == 0) {
+                return Int2ObjectMaps.emptyMap();
+            }
+            return VanillaOrder.subset(trackers, ids, count); // null for a tracker map another mod replaced
         } catch (RuntimeException e) {
             failed = true;
             LOGGER.warn("Chunk entity lookup failed, falling back to vanilla's full scan from now on", e);

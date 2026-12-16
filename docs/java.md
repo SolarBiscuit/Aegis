@@ -40,5 +40,49 @@ To silence these warnings for every mod, add this to `user_jvm_args.txt`:
 Other mods that need native code may not cope as well.
 
 Java 24+ also warns about `sun.misc.Unsafe`. Minecraft's Netty and several mods use it, but Aegis does not.
-`--sun-misc-unsafe-memory-access=allow` silences those warnings. Do not set it to `deny`: Netty then loses its direct
-memory access, and native compression turns itself off.
+`--sun-misc-unsafe-memory-access=allow` silences those warnings. Do not set it to `deny`: Minecraft 1.20.1's Netty
+(4.1.82) then cannot start at all (`PlatformDependent` fails to initialise because `Unsafe.objectFieldOffset` throws),
+so neither the game nor Aegis runs. Aegis's own test run under that flag fails in Netty's setup in the same way. This is
+not something Aegis can work around.
+
+## Java 17, 21 and 25 compared
+
+Aegis is compiled for Java 17 and is the same jar on every version. The table shows what changes per version and what
+was checked for 0.6.0. The unit tests ran on Temurin 17, 21 and 25 with Netty's leak detector at paranoid, and the
+native context counters returned to their starting values after every test.
+
+| | Java 17 | Java 21 | Java 25 |
+|---|---|---|---|
+| Linux / macOS compression and encryption | libdeflate + OpenSSL (JNI) | same | same |
+| Windows compression | java.util.zip | java.util.zip (FFM is still a preview API on 21, so Aegis does not use it) | libdeflate 1.26 (FFM, final since 22) |
+| `--illegal-native-access=deny` | (flag does not exist) | (flag does not exist) | Java backends; tests pass |
+| `--sun-misc-unsafe-memory-access=deny` | (flag does not exist) | (flag does not exist) | Netty 4.1.82 does not start (see above) |
+| Generational ZGC | not available (`-XX:+ZGenerational` is an unknown option and stops the JVM) | opt-in: `-XX:+UseZGC -XX:+ZGenerational` | `-XX:+UseZGC` is generational; `-XX:+ZGenerational` is obsolete (warning) |
+| Compact object headers | not available | not available | opt-in, `-XX:+UseCompactObjectHeaders`; works with Aegis (no code depends on object layout) |
+
+Native memory, per backend. Every one is freed by `close()`, which Aegis calls when the connection closes, when an
+install fails halfway, or when a backend falls back. `/aegis` shows the live counts (`Native contexts: compressors N
+live ...`); they should drop back after players leave.
+- libdeflate through JNI (velocity-native): one compressor and one decompressor context per connection, `malloc`ed by
+  the library.
+- libdeflate through FFM (Windows, Java 22+): the same two contexts, created through method handles. The library itself
+  stays loaded in the global arena for the life of the game, since a loaded DLL cannot be unloaded safely.
+- OpenSSL (JNI, `pipeline.encryption=true`): one `EVP_CIPHER_CTX` per direction per connection.
+- java.util.zip: a `Deflater` and an `Inflater` per connection, backed by native zlib; `close()` calls `end()` instead of
+  waiting for the GC's cleaner.
+
+What the bytes look like on each version. With the Java backend, Aegis's compressed packets are byte-identical to
+vanilla's (test `javaCompressionMatchesVanillaBytes`). libdeflate produces different, usually smaller, compressed bytes
+than zlib, so a server on JNI libdeflate, one on FFM libdeflate 1.26 and one on Java zlib send different compressed
+bytes for the same packet. They all decode to exactly the same packet (test `everyBackendDecodesToTheSamePackets`), and
+the uncompressed packets and their order are vanilla's on every version.
+
+Newer Java features Aegis deliberately does not use:
+- **Multi-release jar** (separate classes for 21 or 25): ForgeGradle's reobfuscation does not remap classes under
+  `META-INF/versions`, so any of them touching Minecraft would break. FFM is already reached from Java 17 bytecode
+  through method handles, and nothing in 21 or 25 needs more.
+- **Vector API (SIMD)**: still incubating on 25 and only usable with `--add-modules jdk.incubator.vector` on the
+  command line, which a mod cannot add. The hot copies already use HotSpot's vectorised `arraycopy`/`copyMemory`, and
+  libdeflate uses SIMD internally.
+- **Virtual threads**: every Aegis task either runs on Netty's event loop or is a short non-blocking step on the server
+  thread. A virtual-thread log writer would only add a JDK 21+ code path with nothing to gain.

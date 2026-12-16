@@ -119,7 +119,12 @@ class PipelineBench {
         return () -> {
             EmbeddedChannel ch = channel(decoder.get());
             for (ByteBuf read : reads) {
-                ch.writeInbound(read.retainedDuplicate());
+                // A fresh buffer per read, like a socket read. A duplicate shares memory with the next run, and Netty
+                // 4.1's ByteToMessageDecoder may compact a cumulation in place, which corrupted the later runs' stream
+                // (this line failed with "length wider than 21-bit" on Minecraft's Netty 4.1.82).
+                ByteBuf copy = PooledByteBufAllocator.DEFAULT.directBuffer(read.readableBytes());
+                copy.writeBytes(read, read.readerIndex(), read.readableBytes());
+                ch.writeInbound(copy);
                 Object o;
                 while ((o = ch.readInbound()) != null) {
                     ((ByteBuf) o).release();
@@ -343,5 +348,58 @@ class PipelineBench {
             }
         }));
         target.release();
+
+        // Pre-login throttle: one decision per new connection, 65,536 addresses (the tracking cap), one sweep per run.
+        long[] clock = {1_000_000};
+        com.solarbiscuit.aegis.net.security.ConnectionThrottle throttle = new com.solarbiscuit.aegis.net.security.ConnectionThrottle(
+                10, 3000, 8, 60_000, java.util.List.of(), () -> clock[0]);
+        java.net.InetAddress[] addresses = new java.net.InetAddress[65_536];
+        for (int i = 0; i < addresses.length; i++) {
+            addresses[i] = java.net.InetAddress.getByAddress(new byte[] {(byte) 198, (byte) 18, (byte) (i >>> 8), (byte) i});
+        }
+        Result accept = measure(addresses.length, () -> {
+            for (java.net.InetAddress a : addresses) {
+                throttle.tryAccept(a);
+                throttle.leftPending(a);
+            }
+            clock[0] += 3000;
+        });
+        System.out.printf("%-34s %8.0f ns/op %8.0f B/op%n", "throttle tryAccept + leftPending", accept.nsPerOp, accept.bytesPerOp);
+
+        // Chunk entity lookup: the entities of one chunk out of a 10,000-entity tracker map, in the map's order, against
+        // vanilla's loop over the whole map.
+        it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap<String> trackers = new it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap<>();
+        int id = 1;
+        for (int i = 0; i < 10_000; i++) {
+            id += 1 + RANDOM.nextInt(3);
+            trackers.put(id, "e");
+        }
+        int[] all = trackers.keySet().toIntArray();
+        for (int k : new int[] {10, 100, 1000}) {
+            int[] keys = new int[k];
+            it.unimi.dsi.fastutil.ints.IntOpenHashSet wanted = new it.unimi.dsi.fastutil.ints.IntOpenHashSet();
+            for (int i = 0; i < k; i++) {
+                keys[i] = all[RANDOM.nextInt(all.length)];
+                wanted.add(keys[i]);
+            }
+            int reps = 200;
+            report("entities of one chunk (k=" + k + ")", "full scan", measure(reps, () -> {
+                int s = 0;
+                for (int r = 0; r < reps; r++) {
+                    for (it.unimi.dsi.fastutil.ints.Int2ObjectMap.Entry<String> e : trackers.int2ObjectEntrySet()) {
+                        if (wanted.contains(e.getIntKey())) {
+                            s++;
+                        }
+                    }
+                }
+                sink[0] += s;
+            }), "ordered", measure(reps, () -> {
+                int s = 0;
+                for (int r = 0; r < reps; r++) {
+                    s += com.solarbiscuit.aegis.server.VanillaOrder.subset(trackers, keys, k).size();
+                }
+                sink[0] += s;
+            }));
+        }
     }
 }

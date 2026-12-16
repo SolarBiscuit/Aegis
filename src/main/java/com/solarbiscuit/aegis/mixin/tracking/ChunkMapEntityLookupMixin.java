@@ -22,7 +22,8 @@ import net.minecraft.world.level.chunk.LevelChunk;
 /**
  * Krypton's "avoid work": when a chunk is sent, vanilla walks every tracked entity of the dimension to find the ones in
  * that chunk. Here the loop is handed only the entities of that chunk (from the level's entity sections) and vanilla's
- * own loop still does the rest (its chunk check, spawn, leash and passenger packets), so the packets are the same.
+ * own loop still does the rest (its chunk check, spawn, leash and passenger packets), so the packets are the same,
+ * and they are handed over in the full map's iteration order, so they also go out in vanilla's order.
  * Krypton instead emptied the loop and re-implemented it in a second injection, which sends no entities at all if only
  * one of the two applies. Here a missing piece only means the full map is used.
  * <p>

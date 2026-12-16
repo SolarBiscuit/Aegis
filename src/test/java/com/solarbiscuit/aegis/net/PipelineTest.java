@@ -132,6 +132,52 @@ class PipelineTest {
     }
 
     @Test
+    void hostileFramesCostNoStackWalk() {
+        ByteBuf header = Unpooled.buffer();
+        VarInts.write(header, Integer.MAX_VALUE - 1);
+        EmbeddedChannel in = new EmbeddedChannel(new AegisFrameDecoder(PacketFlow.CLIENTBOUND));
+        CorruptedFrameException frame = assertThrows(CorruptedFrameException.class, () -> in.writeInbound(header));
+        assertEquals(0, frame.getStackTrace().length, "oversized frame");
+        in.finishAndReleaseAll();
+
+        EmbeddedChannel dec = compressionChannel(256, PacketFlow.CLIENTBOUND);
+        DecoderException bomb = assertThrows(DecoderException.class, () -> dec.writeInbound(compressedPacket(100 * 1024 * 1024, new byte[300])));
+        assertEquals(0, bomb.getStackTrace().length, "decompression bomb");
+        dec.finishAndReleaseAll();
+    }
+
+    @Test
+    void prependerReleasesThePacketWhenTheHeaderCannotBeAllocated() {
+        // Netty fails the write's promise but does not release the message when write() throws.
+        EmbeddedChannel out = new EmbeddedChannel(new AegisLengthPrepender(PacketFlow.CLIENTBOUND, true));
+        out.config().setAllocator(new io.netty.buffer.AbstractByteBufAllocator(false) {
+            @Override
+            protected ByteBuf newHeapBuffer(int initialCapacity, int maxCapacity) {
+                return Unpooled.buffer(initialCapacity, maxCapacity);
+            }
+
+            @Override
+            protected ByteBuf newDirectBuffer(int initialCapacity, int maxCapacity) {
+                throw new IllegalStateException("out of direct memory (test)");
+            }
+
+            @Override
+            public ByteBuf ioBuffer(int initialCapacity) {
+                throw new IllegalStateException("out of direct memory (test)");
+            }
+
+            @Override
+            public boolean isDirectBufferPooled() {
+                return false;
+            }
+        });
+        ByteBuf packet = Unpooled.wrappedBuffer(randomBytes(100));
+        assertThrows(IllegalStateException.class, () -> out.writeOutbound(packet));
+        assertEquals(0, packet.refCnt(), "the packet must not leak");
+        out.finishAndReleaseAll();
+    }
+
+    @Test
     void prependerRejectsFramesAboveTheLimitWithoutLeaking() {
         EmbeddedChannel out = new EmbeddedChannel(new AegisLengthPrepender(PacketFlow.CLIENTBOUND, true));
         ByteBuf huge = Unpooled.buffer(Limits.maxOutboundFrame(PacketFlow.CLIENTBOUND) + 1);
@@ -164,6 +210,66 @@ class PipelineTest {
         }
         assertFalse(enc.finish());
         assertFalse(dec.finish());
+    }
+
+    /** A mix like real traffic: small packets under the threshold, compressible NBT-like data, incompressible data. */
+    private static byte[][] corpus() {
+        Random r = new Random(77);
+        byte[][] packets = new byte[400][];
+        for (int i = 0; i < packets.length; i++) {
+            int size = switch (i % 5) {
+                case 0 -> 1 + r.nextInt(255);
+                case 1 -> 256 + r.nextInt(2000);
+                case 2 -> 2000 + r.nextInt(30_000);
+                case 3 -> 256;
+                default -> 100_000 + r.nextInt(200_000);
+            };
+            byte[] b = new byte[size];
+            if (i % 2 == 0) {
+                r.nextBytes(b);
+            } else {
+                for (int j = 0; j < size; j++) {
+                    b[j] = (byte) ((j / (1 + i % 50)) % (3 + i % 11));
+                }
+            }
+            packets[i] = b;
+        }
+        return packets;
+    }
+
+    @Test
+    void javaCompressionMatchesVanillaBytes() {
+        // Determinism: with the Java backend, the bytes on the wire are exactly vanilla's (same zlib, same level).
+        EmbeddedChannel vanilla = new EmbeddedChannel(new net.minecraft.network.CompressionEncoder(256));
+        EmbeddedChannel ours = new EmbeddedChannel(new AegisCompressEncoder(new SharedCompressor(JavaVelocityCompressor.FACTORY.create(6), 1), 256));
+        for (byte[] p : corpus()) {
+            vanilla.writeOutbound(Unpooled.wrappedBuffer(p));
+            ours.writeOutbound(Unpooled.directBuffer(p.length).writeBytes(p));
+            assertArrayEquals(readAll(vanilla, false), readAll(ours, false), p.length + " byte packet");
+        }
+        assertFalse(vanilla.finish());
+        assertFalse(ours.finish());
+    }
+
+    @Test
+    void everyBackendDecodesToTheSamePackets() {
+        // Native libdeflate compresses to different bytes than zlib, but every backend must decode every other's output
+        // to the original packet.
+        java.util.function.Supplier<com.velocitypowered.natives.compression.VelocityCompressor> zlib = () -> JavaVelocityCompressor.FACTORY.create(6);
+        java.util.function.Supplier<com.velocitypowered.natives.compression.VelocityCompressor> chosen = NativeSupport::newCompressor;
+        for (var encoder : java.util.List.of(zlib, chosen)) {
+            for (var decoder : java.util.List.of(zlib, chosen)) {
+                EmbeddedChannel enc = new EmbeddedChannel(new AegisCompressEncoder(new SharedCompressor(encoder.get(), 1), 256));
+                EmbeddedChannel dec = new EmbeddedChannel(new AegisCompressDecoder(new SharedCompressor(decoder.get(), 1), PacketFlow.CLIENTBOUND, 256, true));
+                for (byte[] p : corpus()) {
+                    enc.writeOutbound(Unpooled.directBuffer(p.length).writeBytes(p));
+                    dec.writeInbound((ByteBuf) enc.readOutbound());
+                    assertArrayEquals(p, readAll(dec, true));
+                }
+                assertFalse(enc.finish());
+                assertFalse(dec.finish());
+            }
+        }
     }
 
     /** A compressed packet as vanilla would send it: VarInt claimed size + zlib stream. */

@@ -6,6 +6,7 @@ import org.apache.logging.log4j.Logger;
 import com.mojang.brigadier.CommandDispatcher;
 import com.solarbiscuit.aegis.compat.ModCompat;
 import com.solarbiscuit.aegis.net.Limits;
+import com.solarbiscuit.aegis.net.NativeCounters;
 import com.solarbiscuit.aegis.net.NativeSupport;
 
 import net.minecraft.commands.CommandSourceStack;
@@ -44,6 +45,9 @@ public class Aegis {
                     }
                     if (Features.ENCRYPTION) {
                         source.sendSuccess(() -> Component.literal("Encryption: " + NativeSupport.encryptionName()), false);
+                    }
+                    if (Features.COMPRESSION || Features.ENCRYPTION) {
+                        source.sendSuccess(() -> Component.literal("Native contexts: " + NativeCounters.describe()), false);
                     }
                     source.sendSuccess(() -> Component.literal("Limits: clientbound " + Limits.clientbound() + " B, serverbound (play) "
                             + Limits.serverboundPlay() + " B"), false);

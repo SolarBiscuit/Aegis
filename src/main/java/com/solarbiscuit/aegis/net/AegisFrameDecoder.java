@@ -7,7 +7,6 @@ import com.solarbiscuit.aegis.net.security.Security;
 
 import io.netty.buffer.ByteBuf;
 import io.netty.channel.ChannelHandlerContext;
-import io.netty.handler.codec.CorruptedFrameException;
 import io.netty.util.ByteProcessor;
 import net.minecraft.network.Varint21FrameDecoder;
 import net.minecraft.network.protocol.PacketFlow;
@@ -66,7 +65,7 @@ public class AegisFrameDecoder extends Varint21FrameDecoder {
             if (headerBytes == 5) {
                 in.skipBytes(readable);
                 offence(ctx, Offence.BAD_FRAME, "length wider than 32-bit");
-                throw new CorruptedFrameException("length wider than 32-bit");
+                throw new QuietCorruptedFrameException("length wider than 32-bit");
             }
         }
         if (length < 0) {
@@ -79,7 +78,7 @@ public class AegisFrameDecoder extends Varint21FrameDecoder {
             if (length > max) {
                 in.skipBytes(readable);
                 offence(ctx, Offence.OVERSIZED_FRAME, length + " bytes, limit " + max);
-                throw new CorruptedFrameException("Frame of " + length + " bytes is larger than the limit of " + max
+                throw new QuietCorruptedFrameException("Frame of " + length + " bytes is larger than the limit of " + max
                         + " bytes (Aegis limits." + (this.receiving == PacketFlow.CLIENTBOUND
                         ? "clientboundMaxPacketSize)" : "serverboundMaxPacketSize; before login the vanilla limit applies)"));
             }

@@ -135,7 +135,7 @@ public final class AegisConfig {
         trackerFilter = bool(props, "server.entityTrackerFilter", true,
                 "Skip the per-player entity tracking check for players that are certainly out of range and not tracking the entity (exactly the same result as vanilla, without a Vec3 allocation and a passenger walk per entity per player per movement).");
         chunkEntityLookup = bool(props, "server.chunkEntityLookup", true,
-                "When a chunk is sent to a player, look up only the entities in that chunk instead of iterating every tracked entity of the dimension.");
+                "When a chunk is sent to a player, look up only the entities in that chunk instead of iterating every tracked entity of the dimension. Same packets in the same order as vanilla.");
         loginCompressionOrder = bool(props, "server.loginCompressionOrder", true,
                 "Turn compression on right after the login compression packet is written, instead of when the socket has taken it. Vanilla sends the next login packet uncompressed if the socket was busy, and the client then disconnects with 'Badly compressed packet'.");
 

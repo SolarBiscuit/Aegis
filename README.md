@@ -45,7 +45,7 @@ Items marked † are experimental. Each is benchmarked first, ships disabled, an
 - **Flush consolidation.** While a level ticks chunks and entity trackers, and during a player's chunk load, flushes on remote connections are held and issued once per connection. Writes are still queued immediately and in order, so only the socket write is batched. A held flush is released early at 64 KiB pending. Writes made without a flush (some mods) are flushed on the next network tick.
 - **Non-blocking disconnect.** `Connection.disconnect` no longer blocks the calling thread on `awaitUninterruptibly()` for remote server-side connections. Client and in-memory connections keep vanilla behaviour.
 - **Entity tracker pre-check.** Skips `ChunkMap.TrackedEntity#updatePlayer` calls that can only be no-ops: the player is not in `seenBy` and, horizontally, both the player and its camera entity are beyond `viewDistance * 16`. Results are identical to vanilla. Measuring from the camera keeps SecurityCraft cameras, Ars Nouveau scrying and Steam 'n' Rails conductor possession working.
-- **Chunk entity lookup.** On chunk send, collects the tracked entities for that chunk from the level's entity sections instead of iterating every tracked entity in the dimension. Vanilla's loop still builds the packets. Falls back to the full scan when called off the server thread or if the lookup fails.
+- **Chunk entity lookup.** On chunk send, collects the tracked entities for that chunk from the level's entity sections instead of iterating every tracked entity in the dimension. Vanilla's loop still builds the packets, and it gets the entities in the order its own full scan would have met them, so the packets and their order are vanilla's. Falls back to the full scan when called off the server thread, if another mod replaced the tracker map, or if the lookup fails.
 - **Broadcast memoisation†.** Compresses a broadcast packet once for all recipients, for an allowlist of vanilla packet types. Ships disabled, and only proceeds if instrumentation shows redundant compression is a significant share of network CPU.
 
 ### Packet limits, timeouts, defect fixes
@@ -76,7 +76,7 @@ All of this applies to real network connections only, never to singleplayer's in
 
 ### Compatibility
 
-- Modules that overlap with Packet Fixer, Connectivity, VMP or Immersive Portals disable themselves when those mods are present. `/aegis` (op) lists active modules, native backends, limits and notes.
+- Modules that overlap with Packet Fixer, Connectivity, VMP or Immersive Portals disable themselves when those mods are present. `/aegis` (op) lists active modules, native backends, live native compressor and cipher contexts (these should fall back once players disconnect), limits and notes.
 - Tested on the All the Mods 9, Better MC 4 and Valhelsia 6 server packs and the RatPack 2.9 server, on Java 17 and 25.
 
 ## Performance
@@ -106,12 +106,14 @@ Figures are from PipelineBench, the project's microbenchmark: 20,000 packets, mi
 | 0.2.x | Login compression ordering, compressor leak, read timeout scope, flush safety net, chunk lookup guard |
 | 0.3.0 | Connection throttle, offence bans, block log, fail2ban files |
 | 0.4.0 | Java 25 audit, libdeflate on Windows via FFM |
-| 0.5.x (current: 0.5.5) | Rename from Axial, rack + shield logo. 0.5.4: security log and trusted-address fixes, cipher install guards, concurrent libdeflate extraction, truncated-VarInt offence. 0.5.5: banner, icons and mod-list icon redrawn around the rack + shield mark; RatPack 2.9 re-vetted |
+| 0.5.x | Rename from Axial, rack + shield logo. 0.5.4: security log and trusted-address fixes, cipher install guards, concurrent libdeflate extraction, truncated-VarInt offence. 0.5.5: banner, icons and mod-list icon redrawn around the rack + shield mark; RatPack 2.9 re-vetted |
+| 0.6.0 (current) | Audit fixes: chunk entity packets in vanilla order, native context counters in `/aegis`, constant-time security log and throttle sweep under floods, RST for refused connections, leak and race fixes; tested on Java 17, 21 and 25 |
 | Next: phase 0 | Instrumentation: per-packet-type byte and compression counters, outbound queue high-water, `/aegis stats` |
 | Next: phase 1 | Backpressure-aware chunk pacing (nearest first, 3×3 never deferred)†, slow-reader outbound guard |
 | Next: phase 2 | Compress repeated content once: broadcast and shared chunk packets, identical join payloads (recipes, tags, registries)† |
 | Next: phase 3 | Serverbound packet-rate limiter, with limits set from phase 0 data |
 | Next: phase 4 | Far-viewer entity update interval† (research) |
+| Next: H5, E1, R1† | IPv6 /48 aggregation for the throttle; compressor contexts shared per Netty thread (memory per connection → per thread, same bytes); vanilla-ordered spatial index for the entity tracker† (research) |
 
 Details, gates and the proposals that were rejected (and why): [`docs/networking-roadmap.md`](docs/networking-roadmap.md). Each release has a measure-first gate. An item that fails it is dropped and recorded in the changelog. No dates are committed.
 

@@ -325,6 +325,66 @@ class ConnectionFixesTest {
         assertFalse(ch.finish());
     }
 
+    // ---- every native context is freed (0.6.0, roadmap H4) ----
+
+    @Test
+    void nativeCompressorCountsBalanceOnEveryPath() {
+        long base = NativeCounters.liveCompressors();
+        EmbeddedChannel ch = connection(true);
+        assertTrue(CompressionInstaller.install(ch, PacketFlow.SERVERBOUND, 256, true, NativeSupport::newCompressor, h -> {
+        }));
+        assertTrue(CompressionInstaller.install(ch, PacketFlow.SERVERBOUND, 512, true, NativeSupport::newCompressor, h -> {
+        }));
+        assertEquals(base + 1, NativeCounters.liveCompressors(), "one context per connection, reused for a new threshold");
+        ch.close();
+        assertEquals(base, NativeCounters.liveCompressors(), "freed on close");
+        assertFalse(ch.finish());
+
+        EmbeddedChannel closed = connection(true);
+        closed.close();
+        assertTrue(CompressionInstaller.install(closed, PacketFlow.SERVERBOUND, 256, true, NativeSupport::newCompressor, h -> {
+        }));
+        assertEquals(base, NativeCounters.liveCompressors(), "closed connection");
+        assertFalse(closed.finish());
+
+        EmbeddedChannel half = connection(false);
+        assertThrows(NoSuchElementException.class, () -> CompressionInstaller.install(half, PacketFlow.SERVERBOUND, 256, true,
+                NativeSupport::newCompressor, h -> {
+                }));
+        half.close();
+        assertEquals(base, NativeCounters.liveCompressors(), "half-finished install");
+        assertFalse(half.finish());
+
+        VelocityCompressor c = NativeSupport.newCompressor();
+        c.close();
+        c.close();
+        assertEquals(base, NativeCounters.liveCompressors(), "a second close neither double-frees nor double-counts");
+    }
+
+    @Test
+    void nativeCipherCountsBalanceOnEveryPath() throws Exception {
+        javax.crypto.SecretKey key = new javax.crypto.spec.SecretKeySpec(new byte[16], "AES");
+        long base = NativeCounters.liveCiphers();
+        EmbeddedChannel ch = framed(true);
+        assertTrue(CipherInstaller.install(ch, NativeSupport.newCipher(false, key), NativeSupport.newCipher(true, key)));
+        assertEquals(base + 2, NativeCounters.liveCiphers());
+        ch.close();
+        assertEquals(base, NativeCounters.liveCiphers(), "freed on close");
+        assertFalse(ch.finish());
+
+        EmbeddedChannel half = framed(false);
+        assertFalse(CipherInstaller.install(half, NativeSupport.newCipher(false, key), NativeSupport.newCipher(true, key)));
+        half.close();
+        assertEquals(base, NativeCounters.liveCiphers(), "failed install");
+        assertFalse(half.finish());
+
+        EmbeddedChannel closed = framed(true);
+        closed.close();
+        assertFalse(CipherInstaller.install(closed, NativeSupport.newCipher(false, key), NativeSupport.newCipher(true, key)));
+        assertEquals(base, NativeCounters.liveCiphers(), "closed connection");
+        assertFalse(closed.finish());
+    }
+
     // ---- read timeout only raised for logins ----
 
     @Test

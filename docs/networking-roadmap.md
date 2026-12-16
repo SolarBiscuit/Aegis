@@ -1,4 +1,4 @@
-# Networking roadmap (post-0.5.3)
+# Networking roadmap (post-0.5.3, updated for 0.6.0)
 
 ## Context
 
@@ -41,6 +41,75 @@ An AI-written audit (Gemini) claimed 13 bugs, leaks and slow spots. Each claim w
 | 3.4 | Compression output buffer pins 4 MiB per client | **Invalid** | `MessageToByteEncoder` releases the buffer right after the write, and allocations larger than a Netty chunk are unpooled and freed on release. A smaller first guess means a full recompression whenever it misses (`FfmLibdeflate:112-125`). |
 | 4.1 | Strict payload limits kick big modpacks | **Invalid** | Aegis *raises* the limits: clientbound defaults to 128 MiB, serverbound to 16 MiB in PLAY, and both are configurable (`AegisConfig:145-147`). 1.20.1 has no CONFIGURATION state (that arrived in 1.20.2). |
 
+## Audit review: performance, determinism, native lifecycles, concurrency (2026-12, shipped in 0.6.0)
+
+A full pass over the main code (about 4,300 lines) for hot paths and algorithmic cost, byte-identical output, off-heap and
+native lifecycles on Java 17, 21 and 25, GC pressure, SIMD options and races.
+
+**Determinism rule used here:** a default-on change must send vanilla's packets, with vanilla's uncompressed bytes, in
+vanilla's order. Anything that reorders packets ships off (†). Compressed bytes depend on the codec. The Java backend
+is byte-identical to vanilla's zlib output (tested). libdeflate produces different, equally valid zlib streams, and
+its output also differs between versions (velocity-native's JNI build on Linux/macOS, 1.26 through FFM on Windows).
+Every backend decodes every other backend's output to the same packets (tested).
+
+| # | Severity | Finding | Fix (0.6.0) | Test |
+|---|---|---|---|---|
+| F1 | High (determinism) | The chunk entity lookup handed vanilla's `playerLoadedChunk` loop a new hash map of the chunk's entities. That map iterates in its own slot order, so the spawn, equipment and metadata packets were vanilla's but not in vanilla's order. | `VanillaOrder` finds each entity's slot in the tracker map (fastutil's own probe) and orders by slot, descending, which is fastutil's iteration order. O(k log k) for k entities in the chunk. A tracker map of another type, or an unreadable table, means vanilla's full scan. | `VanillaOrderTest` (randomised; also shows that a rebuilt map changes the order), `ChunkEntityLookupGameTest` |
+| F2 | Medium (CPU under flood) | `SecurityLog`: with a full limiter map and nothing idle, every event with a new address scanned all 16,384 entries, taking a lock on each, on a Netty thread. This happened in both maps. | A full map is scanned at most once per interval, by one thread (CAS). Until the next scan, new addresses share the overflow limiter. | `floodBeyondTheKeyCapScansAtMostOncePerInterval` |
+| F3 | Medium (verifiability) | Nothing counted live native contexts, so lifecycles could not be checked per Java version (H4). | `NativeCounters`: idempotent counting decorators around every compressor and cipher `NativeSupport` creates, shown in `/aegis`. | `nativeCompressorCountsBalanceOnEveryPath`, `nativeCipherCountsBalanceOnEveryPath` |
+| F4 | Low-Medium | `ConnectionThrottle.sweepIfDue` was check-then-act on a volatile, so several Netty threads could sweep the up to 65,536 entries at once. | `AtomicLong` + CAS: one sweeper per window. | `onlyOneThreadSweepsPerWindow` |
+| F5 | Low (JMM) | `Security`'s throttle, trusted list and log were plain statics published by a volatile flag, which `loggedIn` (server thread) never read. A stale null left a player counted as pending. | One immutable `State` record behind one volatile field; every entry point reads it. | (data race; reviewed) |
+| F6 | Low (off-heap leak) | `AegisLengthPrepender`: if allocating the header failed (out of direct memory), the packet buffer leaked. Netty fails the promise but does not release a message whose `write` threw. | Release the packet on any failure before it is passed on. | `prependerReleasesThePacketWhenTheHeaderCannotBeAllocated` |
+| F7 | Low (race) | Compression thresholds were plain fields that `setupCompression` may set from outside the event loop. The decoder's threshold and validate flag could be read torn. | Encoder threshold `volatile`; the decoder's pair is one volatile immutable record. | (data race; reviewed) |
+| F8 | Low | Refused pre-login connections closed with FIN, so the server kept a TIME_WAIT entry per refused socket during a flood. | `SO_LINGER 0` before a normal close: RST, no TIME_WAIT. Pipeline and Connection still see the close. | `refusedConnectionsAreResetNotClosedGracefully` |
+| F9 | Low | Every hostile frame built a stack trace. | `QuietCorruptedFrameException` (same Netty type) and `QuietDecoderException` with the message. | `hostileFramesCostNoStackWalk` |
+| F10 | Low (documented) | At 65,536 tracked addresses the throttle lets new addresses through untracked. An IPv6 /48 earning bans at about 1,100 connections/s can keep it full. Nobody is locked out, but throttling stops for new addresses. | Documented in docs/security.md; H5 below. | n/a |
+| F11 | Info | `ConnectionFlushMixin.aegis$flushHandled`: plain field written on the event loop, read on the server thread. Benign. | `volatile`. | n/a |
+
+Reviewed, no change:
+- **Flush handler lookup.** `pipeline.get("aegis_flush")` matches on the first node, because the handler is added with `addFirst`. `hold()` only runs on the server thread.
+- **FFM libdeflate.**
+  - Both contexts are confined to the channel's event loop, so there are no locks.
+  - Calls go through static-final method handles on plain longs, with no per-call allocation.
+  - The library stays in the global arena for the life of the JVM, which is right for a DLL that cannot be unloaded.
+  - `Linker.Option.critical` is not adopted. It would save tens of ns on calls that take 1-5 µs, but it blocks safepoints for the whole compression of a multi-millisecond chunk packet.
+- **velocity-native under `--sun-misc-unsafe-memory-access=deny`.** Its `NativeConstraints` checks `hasMemoryAddress()` (checked in the 3.4.0 bytecode), so the JNI natives turn themselves off. Aegis checks the same for FFM. Moot on 1.20.1 in practice: the 0.6.0 test matrix on Java 25 shows Minecraft's Netty 4.1.82 cannot initialise at all under that flag (`objectFieldOffset` throws in `PlatformDependent`), so the game does not start; docs/java.md says not to set it.
+- **Zero-copy prepender with vanilla AES.** The header runs through the cipher on its own. This was measured equal to the copying mode in 0.1.x and is still a PipelineBench line.
+- **`VarInts.size`.** The 33-entry table lives in L1. An arithmetic form would only be adopted with a benchmark win.
+- **Per-packet allocation.** Close to zero: slices and out-lists are recycled, buffers are pooled. PipelineBench reports B/op.
+- **`TrackingFilter`.** Allocation-free, and its range is never smaller than vanilla's, so it gives identical results.
+- **Config reload.** There is none at runtime. Every static is written during mixin bootstrap, before any Netty thread starts, and `Thread.start` orders those writes before the threads' reads. A future reload must publish an immutable snapshot, as `Security` now does.
+- **SIMD and byte swizzling.**
+  - Rejected:
+    - **Vector API.** It is still incubating on 17, 21 and 25 and needs `--add-modules` at JVM launch, which a mod cannot set.
+    - **Parallel CFB8 decryption** (ECB over sliding windows). It would only speed up the small serverbound direction. CFB8 encryption is serial by design.
+  - Already in place:
+    - Bulk copies use HotSpot's vectorised `copyMemory`/`arraycopy`.
+    - VarInt writes already pack bytes into a single `writeShort`/`writeMedium`/`writeInt`.
+    - libdeflate vectorises internally.
+  - Not adopted: a SWAR nullping scan, which would only speed up an attack path that is already bounded.
+- **The remaining O(entities × players) path.** `ChunkMap.move` calls `updatePlayer` for every tracked entity on each player movement. TrackingFilter makes each call a few ns. A spatial index would cut the work but reorders packets, so it is R1† below.
+
+## Concept review: `docs/concepts/aegis_netcode_qos_security_architecture_jdk_17_21_25.md` (2026-12)
+
+An AI-written design with 10 optimizations, an MRJAR layout, a mixin layer and a JMH harness. Read objectively against Aegis 0.5.5 and the 1.20.1 sources: a few ideas survive in adapted form, a few are already done or planned, and the rest need a client mod or rest on wrong claims. Its 6 "wire-compatible" items (Tiers 1-2) mostly hold up, adapted. Its 4 Tier 3 items (7-10) need a client mod and network channels, which Aegis does not have.
+
+| Item | Verdict | Why |
+|---|---|---|
+| MRJAR (java21/java25 source sets) | **Reject** | ForgeGradle's reobf does not remap classes under `META-INF/versions`, so any of them that touched Minecraft would break in production. FFM is already reached from Java 17 bytecode through reflection (0.4.0), and nothing on 21 or 25 needs its own class files. |
+| 1. Lock-free IPv4 throttle table, MPSC log ring | **Reject as written; adapted parts shipped in 0.6.0** | Rejected: the IPv6 path is a stub that always allows, which is a bypass. Overwriting the primary slot lets an attacker evict a victim's bucket or ban. The acceptor bounds the connection rate, so the map is not a bottleneck. The fail2ban aggregation exists only as a comment. Kept: constant-time work on the reject path (F2, F4), no stack traces (F9), and a reset close via `SO_LINGER 0` (F8) instead of `closeForcibly()`, which skips the pipeline's close events and with them Aegis's pending-connection accounting. The virtual-thread drainer is rejected: it is one long-lived blocking thread, Java 21+ only, and gains nothing. |
+| 2. Inbound guard (phase ceilings, 64:1 ratio, byte budget, per-category buckets) | **Mostly done or rejected; byte budget → Phase 3** | Before login the vanilla frame (2 MiB) and decompression (8 MiB) limits already apply, and handshake/status packets are never compressed. A LOGIN ceiling of 128 KiB would break Forge's login traffic in big packs. A 64:1 ratio would kick legitimate books, signs and NBT, so Aegis keeps deflate's physical bound (1032:1). The packet classifier is a stub, and fixed per-category rates would fight vanilla's own chat-spam handling and mods. A decompressed-bytes-per-second budget is useful: added to Phase 3, with defaults taken from Phase 0 data. |
+| 3. Per-event-loop FFM arenas, adaptive level 1/5 | **Adapt → E1** | The "lock contention" premise is wrong: contexts are per connection and confined to one thread. An adaptive level changes the bytes away from the configured level, so it is rejected. Sharing contexts per event-loop thread is sound, because every libdeflate or zlib call is one-shot. |
+| 4. Broadcast pre-encoding | **Already planned (Phase 2)** | Same idea as the identity memo, with the cipher still per connection. The doc's version only handles uncompressed packets. |
+| 5. QoS lanes, `TCP_NOTSENT_LOWAT`, DSCP | **Reject** | Reordering, coalescing and dropping packets change the wire (D1-1). Sending from `Connection.tick` adds up to 50 ms of latency. The `doSendPacket` signature does not match 1.20.1. TCP_NODELAY is already set by vanilla. With a stream cipher there is nothing left to prioritise once bytes are encoded, so NOTSENT_LOWAT gains nothing. Watermarks feed Phase 1's gauge. |
+| 6. Per-viewer relevance scheduling | **Reject** | The claim that `positionCodec` accumulates deltas per viewer is false: the baseline is shared, so skipping one viewer desyncs that client (D1-2). Phase 4† (per entity) stays. |
+| 7. Negotiated zstd with dictionaries | **Reject** | Needs a channel, a client mod and a second native library (D1-6). Phase 2 covers the goal wire-compatibly. |
+| 8. Chunk-section hash cache, entity batches | **Reject** | Custom protocol and a client mod. The "XXH3" is a different hash, and invalidating only on `setBlockState` misses other ways a section changes, so sections would go stale. |
+| 9. Block-entity NBT diffing | **Reject** | Custom wire format and a client mod, and it breaks `getUpdateTag` contracts (D2-4). |
+| 10. Authenticated UDP side channel | **Reject** | Client mod, an extra port, NAT and firewall problems, and no shared secret in offline mode. Out of scope. |
+| §4 mixin layer | **n/a** | It targets code 1.20.1 does not have: `TrackedEntity.broadcast` uses a for-each loop, not `Set.forEach`, and `FfmLibdeflate.decompressDirect` does not exist. Covered by the rows above. |
+| §5 JMH harness | **Adapt** | PipelineBench already measures ns/op and B/op. 0.6.0 adds throttle and ordered-lookup lines. The harness's `-XX:+ZGenerational` fork flag stops Java 17 from starting and is obsolete from Java 24. |
+
 ## Roadmap
 
 Each phase is its own release with its own measurement gate. A phase that fails its gate is dropped and recorded under "Not adopted" in `changelog.txt`. Version bumps follow the global rule (+0.0.1 per change, +0.1.0 for a change of 500+ lines).
@@ -77,7 +146,7 @@ Nothing below can pass its gate without data. This also unblocks the existing "B
 - New subcommands under the existing `/aegis` command in `Aegis.java`:
   - `/aegis stats [reset]`: the counters above.
   - `/aegis stats chunkdata <seconds>`: a time-boxed sampler of `getUpdateTag` sizes per block-entity type in `ClientboundLevelChunkPacketData.extractChunkData`, i.e. the diagnostic left from D2-4.
-- **H4: Count live native contexts** (from the audit review, claim 2.1):
+- **H4: Count live native contexts** (from the audit review, claim 2.1). **Shipped in 0.6.0** as `NativeCounters` (live and created counts in `/aegis`, balance tests on Java 17, 21 and 25); Phase 0 only has to add it to `/aegis stats`. Original plan:
   - `NetStats` counters for compressors and ciphers allocated and freed, shown in `/aegis stats`.
   - A unit test asserting they balance after the channel closes.
   - This detects the hypothesised leak instead of hiding it behind a Cleaner. A Cleaner fallback is considered only if the counter ever shows a drift.
@@ -120,6 +189,7 @@ Gated on Phase 0 showing that join-time or broadcast compression is a significan
 
 ### Phase 3: Serverbound packet-rate limiter (security, adapted from the token bucket idea)
 - A per-connection token bucket in `AegisFrameDecoder`, PLAY state only. Over the limit, the connection is disconnected and an `Offence.PACKET_FLOOD` is recorded through the existing `Security` and `SecurityLog` (respecting `offenceBanSeconds` and the block log). The cost is one counter per frame.
+- Next to it, a decompressed-bytes-per-second budget per connection in `AegisCompressDecoder` (adapted from the concept doc's Opt 2). Legal-size packets that inflate to a lot of data can still keep a Netty thread busy. It uses the same offence path and takes its defaults from Phase 0 data, not from fixed constants.
 - Defaults come from Phase 0 data: a sustained and burst limit of at least 5× the p99.99 peak seen in normal ATM9 and RatPack play (inventory sorting, JEI, Create). Config `security.packetRateLimit`, `security.packetRateBurst`.
 - The limiter is off when the Aegis frame decoder is not active (Packet Fixer or Krypton present).
 - **Gate/tests:** `SecurityTest`-style unit tests for refill, burst and disconnect. A flood probe on the dev server is disconnected; a scripted normal-play session is never disconnected.
@@ -129,11 +199,56 @@ Gated on Phase 0 showing that join-time or broadcast compression is a significan
 - Applies only to non-player `LivingEntity`s with base interval 3, not ridden and not vehicles. `hasImpulse` and dirty metadata still send immediately, and the 400-tick resync is unchanged.
 - **Gate:** at least 25 % fewer MoveEntity bytes in a mob-farm test world, and no visible stutter that a reviewer flags at that distance. Known downside: a 3-step client lerp combined with a 6-tick interval makes far mobs move, then pause.
 
+### H5: IPv6 /48 aggregation in the throttle (security, from F10)
+- When one /48 holds more than a set number of tracked /64 entries (default about 64), map further /64s of that /48 to one shared /48 entry with the same limits and ban.
+- A /48 can then no longer fill the 65,536-entry table, and so cannot switch throttling off for everyone else.
+- Keep a per-/48 count in a second map, decremented by the sweep.
+- **Gate/tests:** a `SecurityTest` flood from 70,000 /64s of one /48 keeps `tracked()` small; different /48s stay independent; a ban on the shared entry applies to the whole /48.
+
+### E1: Compressor contexts per Netty thread (memory, adapted from the concept doc's Opt 3)
+- **Today:** every connection owns one compressor/decompressor pair. A libdeflate compressor at level 6-12 holds hundreds of KB to over 1 MB of native memory, and java.util.zip's Deflater about 256 KB.
+- **Change:** every call is one-shot (libdeflate) or reset after each packet (Velocity's Java compressor), so one context per event-loop thread can serve all its connections. That gives the same bytes at the configured level, and memory per thread instead of per connection.
+- **Lifecycle:**
+  - Held in a `FastThreadLocal` and freed in `onRemoval` when the thread ends.
+  - Only used on `FastThreadLocalThread`s. Other threads (tests, foreign event loops) keep per-connection contexts.
+  - `NativeCounters` must show live contexts bounded by the thread count.
+- **Gate:**
+  - Native memory per 100 connections, measured through `NativeCounters` plus RSS.
+  - PipelineBench unchanged.
+  - Compressed bytes identical to per-connection contexts (unit test).
+
+### R1†: Vanilla-ordered spatial index for the entity tracker (research, ships off)
+- `ChunkMap.move` is O(tracked entities) for every player movement packet.
+- **Proposal:** iterate only:
+  - the tracked entities in the chunks within view distance of the player, plus
+  - the entities currently paired with the player, so they can be removed.
+
+  Then put them back into the tracker map's own order with `VanillaOrder`, so `updatePlayer` sees them in vanilla's order.
+- **Needs:**
+  - a per-player set of paired entities, kept up to date from `addPairing`/`removePairing`;
+  - a cost model: up to (2·view+1)² section lookups versus a cheap full scan.
+- **Gate:**
+  - Byte-identical packet traces against vanilla on a scripted session (GameTest).
+  - A tick-time win on an entity-heavy world (for example 10,000 entities, 100 bots).
+  - Off by default until both hold.
+
 ### M1: Drop `.slice()` in the cipher decoder (micro-optimisation, may be dropped)
 - `AegisCipherDecoder:25` allocates one `SlicedByteBuf` per socket read. Remove it and pass the retained buffer on.
 - **Gate:** PipelineBench allocation per packet drops measurably, and the leak detector at paranoid stays clean. Otherwise record it under "Not adopted".
 
 ## Not adopted (to record in `changelog.txt` with the next release)
+- From the concept doc review (2026-12, details in "Concept review" above):
+  - MRJAR source sets (reobf does not remap versioned classes; nothing needs them).
+  - Lock-free IPv4-only throttle table and MPSC log ring (IPv6 bypass, slot eviction; adapted parts shipped as F2, F4, F8, F9).
+  - `closeForcibly()` for refused connections (skips close events; `SO_LINGER 0` instead).
+  - Virtual-thread log drainer (one blocking thread; no gain).
+  - LOGIN-phase 128 KiB decompression ceiling, 64:1 ratio limit, fixed per-category packet buckets.
+  - Adaptive compression level 1/5 (changes the bytes).
+  - QoS lanes, velocity coalescing, ambient-packet dropping, `TCP_NOTSENT_LOWAT`, DSCP marking.
+  - Per-viewer relevance scheduling (shared `positionCodec` baseline).
+  - zstd + dictionary, chunk-section hash cache, entity batch packets, block-entity NBT diffs, UDP side channel (client mod, protocol change).
+  - JMH plugin (PipelineBench extended instead).
+- From the 2026-12 audit: the Vector API (incubating, needs a launch flag), parallel CFB8 decryption, a SWAR nullping scan, `Linker.Option.critical`.
 - Per-viewer replication rate and frustum or vertical culling (shared relative-move baseline; gameplay-visible).
 - Entity metadata delta stripping (vanilla already equality-checks).
 - Block delta coalescing (vanilla already sends final states; ghost-block risk).
@@ -171,6 +286,7 @@ Gated on Phase 0 showing that join-time or broadcast compression is a significan
   - `Features` / `AegisConfig` / `ModCompat` (switches)
   - `Aegis.java` (`/aegis stats`)
   - `ConnectionEncryptionMixin` (H1), `FfmLibdeflate` (H2), `AegisCompressDecoder` (H3), `AegisCipherDecoder` (M1)
+  - `ConnectionThrottle` (H5), `NativeSupport` / `SharedCompressor` (E1), `ChunkMapTrackingMixin` (R1†)
   - `aegis.mixins.json`
   - README Roadmap table
 - Tests:
