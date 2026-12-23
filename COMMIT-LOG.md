@@ -1,0 +1,20 @@
+# Commit log
+
+One commit message per built version, newest first, ready to paste. Nothing here is committed automatically.
+
+## 2026-12-22
+
+```
+Add CHANGELOG and commit log; stop tracking local concept notes and logo drafts
+
+README wording fix.
+```
+
+## History (from git log when this file was started)
+
+- 2026-12-16 `b816dc8` 0.6.0: Major fixes from a code audit.
+- 2026-11-15 `9d329d9` 0.5.5: Security additions (fail2ban block logs, packet checks for oversized frames, preset-dictionary streams, decompression DoS payloads, etc.)FInally updated mod icon various other bug fixes (libdeflate on Win11 JDK25
+- 2026-11-07 `a64f80a` README.md update
+- 2026-11-07 `7858737` README in the Atmosphera style: banner, features, performance, licence; new node-shield logo art
+- 2026-10-31 `a69d656` Fixed a bug that could hang network thread ( A zlib stream with the FDICT flag makes Inflater.inflate return 0 forever without consuming input, so the loop spins at 100% forever.)
+- 2026-10-29 `e6d1e6c` First public commit :D

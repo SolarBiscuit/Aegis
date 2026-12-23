@@ -81,7 +81,7 @@ All of this applies to real network connections only, never to singleplayer's in
 
 ## Performance
 
-A change ships only if a benchmark or an in-game test shows it is faster. Rejected candidates and the reason for each are recorded under "Not adopted" in [`changelog.txt`](changelog.txt).
+A change ships only if a benchmark or an in-game test shows it is faster. Rejected candidates and the reason for each are recorded under "Not adopted" in [`CHANGELOG.md`](CHANGELOG.md).
 
 <p align="center">
   <img src="docs/img/aegis-cost.png" alt="Measured cost of Aegis's packet handlers against vanilla's" width="90%">

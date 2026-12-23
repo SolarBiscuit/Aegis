@@ -1,0 +1,247 @@
+## Before each jar rebuild: bump mod_version in gradle.properties (+0.0.1 per change, +0.1.0 when a change adds/removes 500+ lines, +1.0.0 only on request) and prepend an entry here.
+
+Aegis 1.20.1-0.6.0
+2026-12-07
+
+Fixes from a full audit of the code (performance, byte-identical output, native memory on Java 17/21/25, races); see docs/networking-roadmap.md, "Audit review: performance, determinism, native lifecycles, concurrency". No new mixins and no new config keys. Over 500 changed lines with the tests, hence 0.6.0. Every fix that can be tested has a test that fails without it.
+- Chunk entity lookup (server.chunkEntityLookup, on by default) sent the same entity packets as vanilla but not in vanilla's order. When a player loaded a chunk, it handed vanilla's loop a new hash map of that chunk's entities, which iterates in its own order, so their spawn, equipment and metadata packets went out in a different order than vanilla's. It now hands them over in the exact order the full tracker map iterates them (each entity's slot in fastutil's table, found with fastutil's own probe; O(k log k) for k entities in the chunk). If the map is not a plain fastutil Int2ObjectOpenHashMap or its table cannot be read, vanilla's full scan is used. Tests: VanillaOrderTest (500 randomised maps, including the null key, rehashes and removals), gametest ChunkEntityLookupGameTest.
+- Native memory is now counted: every compressor and cipher context (libdeflate through JNI or FFM, OpenSSL, java.util.zip) counts when created and when freed, and /aegis shows "Native contexts: compressors N live (M created), ciphers ...". Live counts should return to their earlier value after players leave. Freeing twice frees and counts once. This is roadmap item H4, from Phase 0. Tests: nativeCompressorCountsBalanceOnEveryPath, nativeCipherCountsBalanceOnEveryPath.
+- Security log under a flood from more than 16,384 addresses a minute: once its memory cap was reached, every refused connection from a new address scanned all remembered addresses on a Netty thread. A full map is now scanned at most once per rate-limit interval (a minute for the console, 10 s for the block log), by one thread; until then new addresses share the overflow line. Test: floodBeyondTheKeyCapScansAtMostOncePerInterval.
+- Connection throttle: several Netty threads could sweep its table (up to 65,536 addresses) at the same moment. Exactly one thread sweeps per window now. Test: onlyOneThreadSweepsPerWindow.
+- Refused connections (throttled, banned, offences before login) are now reset (RST) instead of closed gracefully, so a connection flood leaves no TIME_WAIT socket behind for each one. Pipeline and connection cleanup still run. Test: refusedConnectionsAreResetNotClosedGracefully.
+- Malformed frames and bad compression headers no longer build a stack trace each time one is rejected. The exception types and messages are unchanged. Test: hostileFramesCostNoStackWalk.
+- Off-heap leak: if the length prepender could not allocate a frame header (out of direct memory), the packet's buffer was never released. Test: prependerReleasesThePacketWhenTheHeaderCannotBeAllocated.
+- Data races, no observed effect: the security settings are now published as one immutable snapshot (loggedIn on the server thread could in theory see a stale throttle and leave a player counted as pending); the compression threshold fields and the flush mixin's flag are volatile, and the decoder's threshold and validation flag are read as one pair.
+- New determinism tests: with the Java backend, Aegis's compressed packets are byte-identical to vanilla's (javaCompressionMatchesVanillaBytes), and every compression backend decodes to the same packets (everyBackendDecodesToTheSamePackets). libdeflate's compressed bytes legitimately differ from zlib's and between libdeflate versions.
+- PipelineBench: new lines for the throttle (65,536 addresses) and for the ordered chunk lookup at 10, 100 and 1,000 entities per chunk. Its frame decoder line failed on Minecraft's Netty 4.1.82 ("length wider than 21-bit"; every earlier benchmark ran on Netty 4.2.7, see 0.5.4): each run reused the same pooled reads, which Netty 4.1's decoder may compact in place. Each read is now a fresh buffer, like a socket read.
+
+Measured (PipelineBench, Linux x86_64, Temurin 17 / 25):
+- Chunk entity lookup against a 10,000-entity tracker map: full scan (what vanilla does) about 85-109 us; ordered lookup 1.1 / 0.9 us for 10 entities in the chunk, 3.2 / 3.1 us for 100, 24 / 20 us for 1,000.
+- Throttle tryAccept + leftPending over 65,536 addresses: 58 / 57 ns.
+- Unchanged lines within noise of earlier releases (Aegis vs vanilla, Java 17): frame decoder 123 vs 252 ns, length prepender 449 vs 838 ns, native compression 4.9 vs 23.0 us, native decompression 0.86 vs 1.71 us, Java compression equal speed with 84% less allocation.
+- Seen, not changed in this release: writeUtf on Java 25 is 105 ns against vanilla's 63 (57 vs 63 on Java 17), and Aegis's Java AES path allocates 707 B per packet against vanilla's 235 at the same speed. Both are untouched code; to look at with a benchmark.
+- Docs: docs/java.md compares Java 17, 21 and 25 (Windows FFM only from 22, ZGC and compact-header flags per version, native memory per backend, why no multi-release jar, Vector API or virtual threads) and warns that --sun-misc-unsafe-memory-access=deny stops Minecraft's Netty from starting. docs/security.md covers RST refusals, the log's flood behaviour and the throttle's limit of 65,536 addresses (beyond it new addresses are let through untracked; roadmap H5).
+
+Reviewed: docs/concepts/aegis_netcode_qos_security_architecture_jdk_17_21_25.md, verdicts in docs/networking-roadmap.md ("Concept review"). Adapted into this release: the constant-time reject path, quiet exceptions, and RST on refusal (through SO_LINGER 0 rather than closeForcibly, which skips cleanup). Queued as roadmap items: H5 (IPv6 /48 aggregation in the throttle), E1 (compressor contexts shared per Netty thread, same bytes), R1† (vanilla-ordered spatial index for entity tracking, off by default), and a decompressed-bytes budget in Phase 3.
+Not adopted: multi-release jar, lock-free IPv4 throttle table, 64:1 decompression ratio limit, adaptive compression level, QoS lanes/NOTSENT_LOWAT/DSCP, per-viewer relevance scheduling, zstd, section hash cache, NBT diffing, UDP side channel, Vector API, parallel CFB8 decryption, Linker.Option.critical (reasons in the roadmap).
+
+Tested: 63 unit tests on Temurin 17, 21 and 25 (5 FFM tests skipped on Linux, plus the benchmark), Netty leak detector paranoid, no leak reports, native context counts back to their starting values; on 25 also with --illegal-native-access=deny (Java backends, all pass). With --sun-misc-unsafe-memory-access=deny, Minecraft's Netty 4.1.82 cannot initialise (PlatformDependent fails on Unsafe.objectFieldOffset), so most tests fail in Netty's setup, as the game would; docs/java.md now says so. Gametests pass (TrackingFilterGameTest, ChunkEntityLookupGameTest); with 0.5.5's lookup put back, ChunkEntityLookupGameTest fails with "order differs". The new tests for the prepender leak, quiet exceptions, log flood scan and RST refusal fail with their fix reverted; the sweep test is a race, so without the fix it fails only sometimes. Release jar builds (velocity-native nested). Not tested: a real client joining (no client run in this session), native encryption with a real client, Windows FFM (covered by its unit tests on Windows only).
+
+Aegis 1.20.1-0.5.5
+2026-11-14
+
+Art and verification only: no code changes, nothing changes on the wire.
+- Mod list icon (aegis_logo.png): rendered fresh from docs/logo/aegis-logo.svg, the rack + arrow shield that is also the CurseForge avatar, at 256x256 with a transparent background (0.5.3-0.5.4 showed the lighter dark-background variant).
+- New banner (docs/logo/aegis-banner.png, 2560x640, source aegis-banner.svg) built around the rack + arrow shield, with the same title, tagline and colours as before; the background ghosts are now a rack and a shield outline. aegis-icon and aegis-listing-icon (PNG + SVG) use the rack + shield too.
+- The node-shield art from 0.5.x's README is kept in docs/logo/legacy/ (aegis-node-banner.png, aegis-node-icon.*, aegis-node-listing-icon.*).
+
+Verified for 0.5.4's fixes and this build (same code):
+- 52 unit tests on Java 17 (6 FFM tests skipped) and Java 25 (1 skipped: the benchmark), Netty leak detector paranoid, no leaks; gametest (TrackingFilterGameTest) passes.
+- RatPack 2.9 (Forge 47.4.23, Temurin 25, 426 server / 500 client mods, sandbox refreshed from the current client), real client in online mode (encryption on), libdeflate 1.26 (FFM) on both sides. Each run: join, 10 teleports up to 12,000 blocks out, 200 entities spawned, out of range and back, killed.
+  - Client + server: pass, twice (20 TPS, mean tick 5.4 / 7.3 ms, no network errors).
+  - Client only: pass (20 TPS, mean tick 7.1 ms).
+  - Server only: fails at Forge's registry sync, exactly like a run with Aegis on neither side. RatPack's login registry payload is over vanilla's 1 MiB limit, which the client checks when reading, so RatPack clients need Aegis (or Packet Fixer). Not an Aegis regression.
+  - Singleplayer: pass (in-memory connection, Aegis stays out of the way).
+  - Probes over the LAN address: server-list ping answered; 200 KB of zero bytes skipped, connection left to the read timeout; a 200 MiB frame announced in STATUS closed after 8 ms (OVERSIZED_FRAME) and the next connection refused (BANNED).
+  - The same frame from 127.0.0.1 was refused too, but not logged or banned (loopback is exempt): the next ping was answered. The 0.5.4 truncated-VarInt probe needs a vanilla offline login, which this Forge pack refuses before Set Compression, so it stays covered by its unit test and 0.5.4's dev-server probe.
+
+Aegis 1.20.1-0.5.4
+2026-11-13
+
+Bug fixes only, from the review of an outside audit (docs/networking-roadmap.md, "Audit review") plus a pass over the security code. Nothing changes on the wire, and no new mixins. Every fix has a test that failed before it (or, for H1 and H2, tests of the newly extracted install step).
+- Security log rate limiting was per full IP address, while the throttle and bans count IPv6 per /64. An address cycling through its /64 got one console line per refused connection, so the console could be flooded after all, and within a minute the log's memory could grow without bound (also with a large IPv4 botnet). Lines are now rate limited per IPv4 address or IPv6 /64 (the line still names the actual address, so the block log format and the fail2ban filter are unchanged), and the number of remembered addresses is hard-capped: beyond it, events share one counter. Tests: logIsRateLimitedPerSlash64, logMemoryIsBoundedDuringAFlood.
+- security.trustedAddresses was ignored by the security log when security.connectionThrottle=false: with the block log on, offences from a trusted proxy or LAN address were written to logs/aegis-security.log, where fail2ban could block them. Trusted addresses are now exempt from logging and bans regardless of the throttle setting.
+- security.trustedAddresses could trigger a DNS lookup: a malformed numeric entry such as 999.1.1.1 was passed to the resolver (about 100 ms on Windows) before being ignored, and shorthand such as 10.1 was silently read as 10.0.0.1. Entries are now parsed strictly without DNS; shorthand is ignored with a warning, so write full addresses. Test: malformedNumericAddressesAreRejectedWithoutDns.
+- A compressed packet whose size field was cut off (a frame of just 0x80) or longer than 5 bytes closed the connection without counting as an offence, unlike every other malformed compression header. Both are now BAD_COMPRESSION offences (ban and log, as configured). Test: truncatedOrOverlongSizeFieldIsABadCompressionHeader.
+- Native encryption (pipeline.encryption=true, Linux/macOS, off by default): if adding the cipher handlers failed (a connection closed during login, or a mod that renamed the pipeline's handlers), both native OpenSSL contexts leaked, and a failure on the second handler left the connection decrypting without encrypting. The install moved into CipherInstaller (like CompressionInstaller): nothing is installed on a closed connection, a half-finished install is undone, the ciphers are freed, and vanilla's encryption takes over. Tests: ciphersAreInstalledAndFreedOnClose, failedCipherInstallClosesBothAndLeavesNoHalfPipeline, closedConnectionGetsNoCipher.
+- Windows, Java 22+: when two game instances extracted libdeflate at the same moment for the first time, the second one could not replace the DLL the first had just loaded, and used Java compression until restarted. It now uses the identical copy that is already there. Tests: LibraryPlacementTest.
+
+- Login compression order (0.2.1 fix, server.loginCompressionOrder): the server thread queued the Set Compression write and the switch to compression as two separate event loop tasks. On the first login after a start, loading classes on the server thread between the two left a window of milliseconds in which a client's packet could be read without the decompressor (found by probing the dev server: the first login's packet was rejected by vanilla's decoder, later ones by Aegis's). Vanilla, which switches inside the write's completion listener, has no such window. Both now run in one event loop task, so nothing is read in between and later server packets are still compressed. Vanilla clients send nothing in that window, so players were not affected. Test: clientReplyRightAfterSetCompressionIsDecompressed.
+- Build: the unit tests and the dev client/server ran on Netty 4.2.7 instead of Minecraft's 4.1.82. velocity-native 3.4.0 asks for Netty 4.2.7, and its dependency in build.gradle was transitive, so Gradle upgraded Minecraft's Netty for compiling, tests and dev runs (every earlier test result was on 4.2.7). The dependency is now non-transitive, like its jarJar and minecraftLibrary entries; in the game, Netty and Guava come from Minecraft anyway. The release jar is unchanged (it nests only velocity-native).
+
+Not in this release (see docs/networking-roadmap.md): Phases 0-4, H4 (native context counters, part of Phase 0) and M1 (cipher decoder slice, needs a benchmark).
+
+Tested: 52 unit tests on Java 17 (6 FFM tests skipped) and on Java 25 (libdeflate 1.26 through FFM), Netty leak detector paranoid, no leak reports; run on both Netty 4.2.7 (before the build fix) and 4.1.82 (after). Dev server on Java 25 (Compression: libdeflate 1.26 (FFM), all mixins applied), probed over the LAN address with a scripted offline login: a server-list ping is answered; a frame holding only 0x80 after login compression is logged as "BAD_COMPRESSION - Badly compressed packet - bad size field", closes the connection, and the next connection from that address is refused (BANNED). Before the login order fix, the first login after a start got vanilla's decoder for that frame (twice, on Netty 4.2.7 and 4.1.82), while a warm server took Aegis's path for every attempt over LAN and loopback with 0-200 ms delays. Not tested: a real client joining, and native OpenSSL encryption (Linux/macOS only; covered by the unit tests with stand-in ciphers).
+
+Aegis 1.20.1-0.5.3
+2026-11-06
+
+- New logo (concept 47a): a black server rack behind the purple shield, which carries four router-style arrows (two in, two out) in white with a black outline. The Forge mod list shows the dark-background variant (aegis_logo.png, 256x256, transparent); docs/logo has the SVGs and PNGs of both variants, and the shield colours match 0.5.2.
+
+Aegis 1.20.1-0.5.2
+2026-11-05
+
+- Logo refresh: both shields are 10% smaller inside the same frame, the colours are darker, and each shield has a border in a darker shade of its own colour (the back shield's border also runs along the cut around the front one). Mod list variant: grey #A1A1AA with border #5F5F68, purple #8B5CF6 with border #5B21B6. Light-background variant in docs/logo: #222328 / #0D0E10 and #6441D9 / #3E2494.
+
+Aegis 1.20.1-0.5.1
+2026-11-05
+
+- Mod logo: two overlapping shields (concept 25 of the grey/purple set). The Forge mod list shows aegis_logo.png, the variant for dark backgrounds (light grey #E4E4E7 and purple #A78BFA, 256x256, transparent). docs/logo has the source SVGs and PNGs of both variants; the light-background one (#2B2C31 and #7B5CF0) is for mod pages.
+
+Aegis 1.20.1-0.5.0
+2026-11-05
+
+Axial is now called Aegis. Nothing else changes in this release, so anything different in behaviour is a bug. The rename touches far more than 500 lines, hence 0.5.0.
+- Mod id aegis (was axial), jar aegis-1.20.1-<version>.jar, package com.solarbiscuit.aegis, mixin config aegis.mixins.json, command /aegis, Netty handler aegis_flush, Windows native library cache %TEMP%/aegis-natives/.
+- Config: config/aegis.properties. On the first start without it, the settings in config/axial.properties (or, if that is missing too, config/ratnetworking.properties) are copied over (same keys); the old file is left in place and no longer read.
+- Server admins using the block log: the file is now logs/aegis-security.log and the example fail2ban files are docs/fail2ban/filter.d/aegis.conf and jail.d/aegis.conf. Point an existing jail's logpath at the new file.
+- An old Axial or RatNetworking jar left next to Aegis makes Forge stop at loading with an error naming axial or ratnetworking. Delete the old jar.
+- Protocol unchanged: Aegis registers no network channels, so clients with Axial 0.2-0.4 or RatNetworking 0.1 can still join an Aegis server and the other way round.
+- Name check: the only other "aegis" mod id found (Modrinth) is a Fabric library for 1.16.5-1.17.1, so nothing on 1.20.1 (Forge or Fabric through Connector) shares the id.
+
+Axial 1.20.1-0.4.0
+2026-11-05
+
+Java 22+ and native compression on Windows (Phase 3 of the roadmap). About 520 new lines (the backend and its tests), hence 0.4.0.
+- Native compression on Windows x64 with Java 22+ (new): libdeflate 1.26 through Java's Foreign Function & Memory API. Windows had no native compression before (velocity-native ships none), so it used java.util.zip. It is used automatically when pipeline.natives=true (the default); Java 17-21 and other platforms are unchanged. The official libdeflate 1.26 Windows build (MIT, GitHub release asset, sha256 checked) is bundled as natives/axial/windows_x86_64/libdeflate.dll. It needs only Windows itself (KERNEL32 and the Universal C Runtime). On first use it is copied to %TEMP%/axial-natives/ under a name that includes its hash and reused on later starts; a copy whose bytes differ from the bundled one is replaced.
+- The mod still compiles for Java 17 and contains no Java 22 class files. FFM is only touched by reflection while the library loads; the per-packet calls are method handles on plain longs (pointers passed as 64-bit integers), so nothing is allocated per call. This avoids the extra source set, toolchain and reobf work that Java 22 class files would need.
+- Same rules as velocity-native's libdeflate: inflate must produce exactly the claimed size, preset dictionaries and corrupt streams are rejected, the native contexts are freed when the connection's handlers are removed. Use after close throws instead of touching freed memory.
+- If the library cannot load (Java 24+ with --illegal-native-access=deny, Netty without Unsafe, a broken temp directory), Axial logs one line and uses Java. On Linux, velocity-native falls back to Java silently under deny; Axial now logs that natives are blocked by the flag.
+- Fixed before release: the platform check touched the class that loads the library, so under --illegal-native-access=deny the load error escaped NativeSupport and broke compression setup instead of falling back (found by the new deny-mode test run).
+
+Measured (PipelineBench, Windows, Temurin 25.0.1, same 20k-packet mix as before)
+  compression encoder   Axial Java 26609 ns/op -> libdeflate (FFM) 5409 ns/op   4.92x faster (4.96x vs vanilla)
+  compression decoder   Axial Java  1696 ns/op -> libdeflate (FFM)  924 ns/op   1.84x faster (2.09x vs vanilla)
+  bytes on the wire at level 6: Java 6,064,031, libdeflate 6,040,375 (0.4% smaller, so the speed is not bought with a worse ratio)
+  For comparison, velocity-native's libdeflate over JNI on Linux measured 4.4x / 1.9x. The gate (clearly faster than java.util.zip on both) is met.
+  Other lines on Java 25 vs 17: frame decoder 4.2x vs vanilla (1.7x on 17), compression decoder (Java) 1.08x (1.14x). VarInts.write is about 1 ns slower than vanilla's writeVarInt through FriendlyByteBuf on both 17 and 25 (0.84x / 0.79x); it is only used for Axial's own length prefix, about 1 ns per packet. Left as is.
+
+Java 25 audit (RatPack 2.9 server, 408 mods, Temurin 25.0.1, flight recording over the whole boot)
+- jdk.DeprecatedInvocation: 231 calls to for-removal JDK methods, none from Axial or velocity-native (no Axial frame in any stack). The networking-related ones come from Minecraft's Netty 4.1.82 (PlatformDependent0 via sun.misc.Unsafe), which every mod shares and Axial cannot change.
+- Native access: with Java 25's default (warn), Axial prints one 4-line "restricted method" warning when libdeflate loads, like JNA and other native mods. --enable-native-access=axial does NOT work for Forge mods: Java answers "Unknown module: axial", because the flag only covers modules in the JVM's boot layer and Forge loads mods into a layer of its own. --enable-native-access=ALL-UNNAMED (in RatPack's user_jvm_args.txt) does not cover mods either. --illegal-native-access=allow removes all of these warnings (0 left in the boot log) and libdeflate still loads. Details in docs/java.md.
+- Linux x86_64 container, Temurin 25.0.5: velocity-native's libdeflate and OpenSSL load in warn mode (one JVM warning) and all 17 container tests pass; with --illegal-native-access=deny both fall back to Java and all 17 still pass.
+- Boot time with 0.4.0: 83-84 s ("Dedicated server took"), 86 s with 0.3.0 on the same machine.
+
+Tested
+- 5 new unit tests (FfmLibdeflateTest: NativeSupport picks it; round trips with java.util.zip in both directions at levels 1-12 and sizes 1 B-1 MiB, with an output buffer that has to grow; wrong claimed sizes, corrupt and truncated streams, preset dictionary; close twice and use after close; the Axial handlers with the decompression-bomb checks). Netty leak detector paranoid.
+- All tests on Java 17 (FFM tests skipped, compression = Java), on Java 25 (compression = libdeflate 1.26 (FFM)), and on Java 25 with --illegal-native-access=deny (falls back to Java, FFM tests skipped).
+- RatPack 2.9 server on Java 25 with 0.4.0: boots with "Compression: libdeflate 1.26 (FFM)" with the default, allow and enable-native-access flags.
+- Dev server and dev client both on Java 25 (gradlew runServer/runClient -PdevJava=25): the client joins, both sides compress with libdeflate through FFM, about a minute of chunk streaming without network errors.
+- Not tested: the RatPack client (Prism) on Java 25 with 0.4.0, Windows on ARM (no library bundled, uses Java).
+
+Build: gradlew test -PtestJava=25 runs the tests on Java 25, -PtestJvmArgs="..." adds JVM flags, gradlew runServer/runClient -PdevJava=25 runs the dev game on Java 25.
+
+Axial 1.20.1-0.3.0
+2026-11-05
+
+Server security (Phase 2 of the roadmap). About 850 new lines, hence 0.3.0. Details and settings: docs/security.md.
+- Connection throttle (new, security.connectionThrottle, default on): per address, at most 10 new connections per 3 s and 8 connections at once that have not reached the game yet (pings, logins in progress). Over a limit the connection is closed as soon as it opens. Loopback and security.trustedAddresses are never limited; IPv6 counts per /64. Vanilla 1.20.1 has no such limit.
+- Offence bans (security.offenceBanSeconds, default 60): an address that sends a malformed frame length, a frame above the limit, a decompression bomb, an impossible compressed header or a preset-dictionary zlib stream is refused for 60 s. No real client sends any of these.
+- Security log: refusals and offences are logged once a minute per address and reason, with a repeat count; a flood cannot fill the console. Optional block log (security.blockLog, default off): logs/axial-security.log in a fixed format, at most one line per address and reason every 10 s, written by a background thread. Example fail2ban filter and jail in docs/fail2ban/; a test checks the filter's regex against the real line format.
+- Proxies: with Proxy-Compatible-Forge, BungeeForge or FabricProxy-Lite installed, the throttle and the block log turn themselves off, because every player would share the proxy's address. Other proxies or a NAT in front of the server: list the address in security.trustedAddresses. The first throttle warning says so.
+- Status response cache: not needed. Forge 1.20.1 already caches the server-list status JSON (ServerStatusPacketListenerImpl writes a pre-built string), so a ping flood does not re-serialize the mod list.
+- Tested: 9 new unit tests (rate and refill, pending cap, ban expiry, IPv6 /64, loopback/trusted exemption, sweep of idle addresses, CIDR parsing without DNS lookups, log line format, log rate limit). On a dev server through the LAN address: 20 loopback pings all answered; 12 rapid LAN pings: 10 answered, 2 refused (THROTTLE_RATE); 9 idle sockets: the 9th refused (THROTTLE_PENDING); a 3 MiB frame before login got the vanilla disconnect and a 60 s ban (BANNED for the next connection); after the ban the same probe was handled normally again. Offline login still works with the throttle on. Console and block log each showed one line per event as designed. Not tested with real fail2ban.
+
+Axial 1.20.1-0.2.1
+2026-11-05
+
+Connection fixes (Phase 1 of the roadmap). Every fix has a test in ConnectionFixesTest; the compressor tests were checked to fail with the fix removed.
+- Login compression order (new, server.loginCompressionOrder, default on): vanilla turns compression on only once the socket has taken the login compression packet, but sends the login success packet right away. With a busy socket, login success went out uncompressed and the client disconnected with "Badly compressed packet". Compression is now turned on right after the compression packet is written, before the next packet. Applies with or without Axial's compression handlers. Checked on a dev server: Set Compression arrives uncompressed and Login Success compressed, as in vanilla.
+- Native compressor leak: setupCompression on a connection that had just closed (vanilla's listener also runs when the write failed) created a native compressor that was never freed (Linux / macOS arm64). Nothing is installed on a closed connection now, and a half-finished install frees its unused share. The install logic moved from the mixin to CompressionInstaller.
+- Read timeout: the 120 s timeout now only applies once a connection logs in (LOGIN/PLAY), on both sides. Handshakes and server-list pings keep vanilla's 30 s, so the server list gives up on a dead server as fast as vanilla, and an unauthenticated connection cannot hold a server socket open for 120 s. A -Dforge.readTimeout flag set by the user still applies on the server. Axial no longer sets forge.readTimeout itself and no longer changes the client constant.
+- Flush consolidation: a mod that writes to a connection without flushing is flushed at the next network tick again (it used to wait for the next flushed packet, since the per-tick flush is removed). Costs one volatile read per connection per tick.
+- Chunk entity lookup: only used on the server thread; a call from another thread uses vanilla's full scan.
+- Removed pipeline.nettyAllocatorMaxOrder: it did nothing (Netty 4.1.82 already defaults to 9). The line drops out of axial.properties on the next start; -Dio.netty.allocator.maxOrder still works.
+
+Roadmap evaluation (Docs&Planning audit), not adopted, with reasons:
+- TCP_QUICKACK: Linux resets it after the next ACK, so setting it once on a socket does almost nothing; holding flushes does not delay kernel ACKs, and Nagle is already off.
+- Skipping SimpleChannel encoding on memory connections: client and server threads would share mutable message objects, and some mods rely on encode/decode making a copy.
+- Apache Fory / Protobuf mod-channel codecs: mods would have to opt in, the dependency is large and Unsafe-heavy, and deserializing object graphs sent by clients is a remote-code-execution risk.
+- DFU BaseMapCodec / LazyDFU: not networking; ModernFix already covers lazy DFU.
+- Netty 4.2 PlatformDependent0 backport, io_uring transport: Minecraft's Netty 4.1.82 is shared by every mod and cannot be swapped; the 4.2 io_uring artifact needs Netty 4.2. io_uring stays a research item.
+- Replacing velocity-native's JNI with FFM: JNI and Unsafe only warn on Java 24/25. FFM is planned instead for libdeflate on Windows, which has no native compression today.
+- eBPF/XDP blocklist bridge from the JVM: the game process would need root/CAP_BPF. Planned instead: a block log that fail2ban/CrowdSec can read.
+
+Axial 1.20.1-0.2.0
+2026-11-05
+
+RatNetworking is now called Axial. Nothing else changes in this release, so anything different in behaviour is a bug.
+- Mod id axial (was ratnetworking), jar axial-1.20.1-<version>.jar, package com.solarbiscuit.axial, mixin config axial.mixins.json, command /axial, Netty handler axial_flush.
+- Config: config/axial.properties. On the first start without it, the settings in config/ratnetworking.properties are copied over (same keys); the old file is left in place and no longer read.
+- An old RatNetworking jar left next to Axial makes Forge stop at loading with an error naming ratnetworking (both would patch the same code). Delete the old jar.
+- Protocol unchanged: Axial registers no network channels, so a client with RatNetworking 0.1.x can still join an Axial server and the other way round.
+
+RatNetworking 1.20.1-0.1.2
+2026-10-30
+
+Fixes from a full code review (every confirmed issue has a test that failed before the fix).
+- A compressed packet whose zlib stream asks for a preset dictionary hung a Netty IO thread at 100% CPU forever, and with it every connection on that thread. Velocity's Java inflate loop (used on Windows and macOS x86_64, where libdeflate is not available) makes no progress on such a stream. Any logged-in client could send one (anyone on an offline-mode server); a malicious server could do the same to a client. Such packets are now rejected before inflating. Vanilla, Velocity and libdeflate never send them. Test: presetDictionaryStreamIsRejectedInsteadOfSpinning (timed out at 5 s before the fix).
+- Entity tracker pre-check: entities near a remote camera were never sent when the camera was farther than the view distance from the player (SecurityCraft security cameras, Ars Nouveau scrying, Steam 'n' Rails conductor possession; these mods make updatePlayer measure from player.getCamera()). The check now only skips an entity that is out of range of both the player and the camera; vanilla behaviour is unchanged. GameTest: cameraKeepsEntitiesTracked (failed before the fix).
+- mods.toml comment about the Krypton conflict corrected (left over from 0.1.1).
+
+Measured, no change: the zero-copy length prepender with vanilla AES encryption (online mode, RatNetworking's cipher off) is the same speed as vanilla's prepender and the copying mode (about 9.8-10.1 us per packet on the PipelineBench mix, identical allocation); the extra header message costs nothing measurable.
+
+Reviewed, not changed (see COMPATIBILITY.md / for later consideration): the Netty allocator maxOrder setting is a no-op on 1.20.1 (Netty 4.1.82 already defaults to 9); chunk entity lookup assumes playerLoadedChunk runs on the server thread; mods that write to a connection without flushing wait for the next flushed packet now that the per-tick flush is gone; serverbound limits (16 MiB frames/payloads, 64 MiB NBT) are larger than vanilla; the 120 s client read timeout also applies to server-list pings; a native compressor can leak if a connection closes exactly while compression is installed (Linux only).
+
+RatNetworking 1.20.1-0.1.1
+2026-10-29
+
+Compatibility fixes from testing with All the Mods 9, Better MC 4 and Valhelsia 6.
+- Connectivity (in all three packs) crashed the game on start: both mods modify the keep-alive constant, and Mixin skipped RatNetworking's required injection. With Connectivity installed, RatNetworking now turns off its timeouts, outgoing packet size limit and non-blocking disconnect (Connectivity patches the same code); everything else stays on.
+- Timeout, outgoing packet limit and disconnect injections no longer stop the game if another mod already claimed the same constant or call (require = 0; Mixin logs the skipped injection).
+- Krypton Reno (mod id kreno) is now detected as a Krypton fork.
+- Krypton forks with bundled velocity-native (Krypton Reforged, Krypton Reno) cannot run next to RatNetworking: Java refuses to start with two modules exporting com.velocitypowered.natives ("ResolutionException ... velocity._native"), an error that names neither mod. Both are redundant with RatNetworking; listed as incompatible. mods.toml now declares them as unsupported optional dependencies, so the log names the conflicting mod ("Unsupported installed optional dependencies: Mod ID 'kreno', Requested by 'ratnetworking'") right before the crash. The crash itself still happens: FML builds the module layer before it acts on dependency errors.
+
+RatNetworking 1.20.1-0.1.0
+2026-10-27
+
+First release. A Forge 1.20.1 networking mod combining (and fixing) Krypton 0.2.3, VMP (1.20.1 branch) and Packet Fixer 3.3.2.
+License GPL-3.0-or-later (bundles velocity-native 3.4.0 via Jar-in-Jar; Krypton is LGPL-3.0, VMP and Packet Fixer MIT). LICENSE, NOTICE and the upstream licenses (licenses/) are included in the jar.
+Config: config/ratnetworking.properties (every module can be turned off). /ratnetworking (op) shows modules, natives and limits.
+Optional on either side; vanilla-compatible on the wire.
+
+Pipeline (Krypton)
+- Zero-copy frame splitter; skips "nullping" zero runs; oversized frames rejected from the header alone.
+- Zero-copy length prepender (header written as its own buffer).
+- Compression handlers on velocity-native (libdeflate on Linux/macOS arm64, java.util.zip otherwise), level configurable (default 6).
+- Native OpenSSL encryption is available but OFF by default (pipeline.encryption): measured on JDK 17 it is no faster than vanilla (0.94x on Linux; CFB8 is one AES operation per byte and the JDK's AES intrinsics match OpenSSL). Velocity's Java cipher is never used (same speed as vanilla, 3x the allocation).
+- VarInt size lookup table. Krypton's writeVarInt/writeUtf overwrites were measured and NOT adopted (slower on JDK 17+).
+- Netty allocator maxOrder 9 (4 MiB chunks) unless set by a JVM flag.
+
+Flush consolidation (Krypton + VMP), server only
+- A Netty handler holds flushes while a level ticks chunks + entity trackers, and while a player's chunks are sent; one flush per connection afterwards (still flushes every 64 KiB). Removes the per-tick flush. Works with Forgified Fabric API (no rewrite of Connection's send methods). Leaked holds are released every tick.
+
+Server (VMP + Krypton)
+- Non-blocking disconnect for remote server connections (client/singleplayer keep waiting).
+- Entity tracker pre-check: skips updatePlayer calls that can only be a no-op (exactly vanilla's result). Applied after Radium's overwritten ChunkMap.move.
+- Chunk entity lookup: sending a chunk only looks at that chunk's entities; vanilla's loop still builds the packets.
+
+Limits and timeouts (Packet Fixer, fixed)
+- Clientbound limit 128 MiB (frames, decompressed size, payloads, chunk data, login queries); serverbound 16 MiB only in PLAY, vanilla limits before login. NBT quota 64 MiB.
+- Read timeout 120 s (server + client), login timeout 120 s, keep-alive answer timeout 60 s with the 15 s send interval kept.
+
+Bugs fixed in the original mods
+- Packet Fixer: "unlimited" limits let unauthenticated clients make the server buffer huge frames. Measured on the RatPack server: a STATUS connection announcing a 200 MiB frame stays open (15 s+) with Packet Fixer; RatNetworking closes it in ~3 ms.
+- Packet Fixer: claimed decompressed size allocated up front with no cap (decompression bomb); now capped by direction plus a deflate-ratio check, and decompression must produce exactly the claimed size.
+- Packet Fixer: frame decoder allocated a byte[] as large as all buffered data on every decode call.
+- Packet Fixer: server read timeout never applied (System.getProperty instead of setProperty).
+- Packet Fixer: keep-alive constant raised as both interval and timeout, so tab-list ping updated only every 2 minutes.
+- Packet Fixer: login query mixin targeted the dev lambda name only, so it never applied in production (silently, defaultRequire 0). Here both names are targeted.
+- Packet Fixer: config file streams were never closed.
+- Krypton: shared compressor closed by whichever handler was removed first (use-after-free); now reference counted.
+- Krypton: setCompressionThreshold cast any "compress"/"decompress" handler to its own class; foreign handlers now fall back to vanilla.
+- Krypton: client accepted any claimed decompressed size; LegacyQueryHandler fix leaked the dropped buffer; chunk "avoid work" could send no entities if only one of its two injections applied.
+- Velocity Java fallback: inflate grew the output buffer without bound (decompression bomb on Windows servers).
+- VMP: per-tick flush removal + Krypton's flush redirect conflicted; replaced by one handler.
+- Forge/vanilla memory leaks: login query and custom payload data now copied to GC-managed heap buffers (Forge never released login query buffers); vanilla Deflater/Inflater native memory freed immediately when replaced.
+
+Not adopted
+- VMP separate login/play event loops: re-registering a live channel while the server thread still queues writes to the old loop can run two threads through one pipeline (cipher stream corruption at join).
+- VMP chunk sending / async chunk loading / general optimizations: overlap C2ME, Radium, ServerCore in RatPack.
+- Krypton leak-detector mixin: Forge already respects -Dio.netty.leakDetection.level.
+
+Measured (PipelineBench, 20k packets of a mixed small/chunk-sized workload, vs vanilla handlers)
+                          Windows, JDK 17 (Java fallbacks)        Linux x86_64 container, JDK 17 (natives)
+  frame decoder           2.5-3.5x faster, 94% less allocation     4.1x faster, 94% less allocation
+  length prepender        1.8-2x faster                            same speed
+  compression encoder     same speed, 83% less allocation          4.4x faster (libdeflate), 85% less allocation
+  compression decoder     1.09x faster, 95% less allocation        1.9x faster (libdeflate), 96% less allocation
+  VarInt size             ~10x faster                              ~10x faster
+
+Tested
+- 17 unit tests (frames, nullping, oversized frames, compression bombs, cipher vs vanilla AES/CFB8, flush holding), Netty leak detector paranoid, no leaks. Also run in a Linux x86_64 container (Ubuntu, glibc, OpenSSL 3) where libdeflate and OpenSSL load: round trips and all decompression-bomb checks pass on the native path too.
+- Fixed during testing: NativeSupport read the config before it was loaded outside the game (always picked Java in tests; in-game the mixin plugin loads it first).
+- Dev dedicated server + dev client: join, play ~1 min, disconnect; all injections verified in exported classes.
+- RatPack 2.9 dedicated server (405 mods, Java 25) with RatNetworking instead of Packet Fixer: boots, no mixin conflicts; status/legacy ping, nullping flood, oversized frame probes pass. With both installed RatNetworking disables its overlapping modules and the server boots.
+
+RatPack: remove Packet Fixer from server and clients and add RatNetworking to both.
