@@ -112,7 +112,7 @@ An AI-written design with 10 optimizations, an MRJAR layout, a mixin layer and a
 
 ## Roadmap
 
-Each phase is its own release with its own measurement gate. A phase that fails its gate is dropped and recorded under "Not adopted" in `changelog.txt`. Version bumps follow the global rule (+0.0.1 per change, +0.1.0 for a change of 500+ lines).
+Each phase is its own release with its own measurement gate. A phase that fails its gate is dropped and recorded under "Not adopted" in `CHANGELOG.md`. Version bumps follow the global rule (+0.0.1 per change, +0.1.0 for a change of 500+ lines).
 
 ### Hardening H1–H3 and B1–B3: shipped in 0.5.4
 Implemented as planned below. A further pass over the security code while preparing the release found three more bugs, fixed in the same release:
@@ -120,7 +120,7 @@ Implemented as planned below. A further pass over the security code while prepar
 - **B2:** `SecurityLog` rate-limited by full IP, while the throttle counts IPv6 per /64. Rotating through a /64 got one console line per connection, and the limiter maps could grow without bound within an interval. It now keys by IPv4 address or IPv6 /64, with a hard cap.
 - **B3:** `Cidr.parse` sent malformed numeric entries (`999.1.1.1`) to DNS and expanded shorthand (`10.1` → `10.0.0.1`). It now uses Guava's strict `InetAddresses`.
 - **B4** (found by the dev-server probe): the 0.2.1 login compression order queued the Set Compression write and the switch to compression as two event loop tasks. On the first login after a start, class loading on the server thread between them let a client packet be read before the decompressor existed. Both now run as one task (`LoginCompressionOrder.sendThenEnable`).
-- **0.5.5 follow-up:** the "Not tested: a real client joining" gap is closed. RatPack 2.9 with a real online-mode client passed client + server (twice), client only and singleplayer; server only cannot work in that pack because its registry sync is over vanilla's 1 MiB login limit (same result without Aegis). See changelog.txt and COMPATIBILITY.md.
+- **0.5.5 follow-up:** the "Not tested: a real client joining" gap is closed. RatPack 2.9 with a real online-mode client passed client + server (twice), client only and singleplayer; server only cannot work in that pack because its registry sync is over vanilla's 1 MiB login limit (same result without Aegis). See CHANGELOG.md and COMPATIBILITY.md.
 - **Build:** velocity-native's transitive Netty 4.2.7 had replaced Minecraft's 4.1.82 in the tests and dev runs. The dependency is now non-transitive.
 
 Original plan:
@@ -236,7 +236,7 @@ Gated on Phase 0 showing that join-time or broadcast compression is a significan
 - `AegisCipherDecoder:25` allocates one `SlicedByteBuf` per socket read. Remove it and pass the retained buffer on.
 - **Gate:** PipelineBench allocation per packet drops measurably, and the leak detector at paranoid stays clean. Otherwise record it under "Not adopted".
 
-## Not adopted (to record in `changelog.txt` with the next release)
+## Not adopted (to record in `CHANGELOG.md` with the next release)
 - From the concept doc review (2026-12, details in "Concept review" above):
   - MRJAR source sets (reobf does not remap versioned classes; nothing needs them).
   - Lock-free IPv4-only throttle table and MPSC log ring (IPv6 bypass, slot eviction; adapted parts shipped as F2, F4, F8, F9).
