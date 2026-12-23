@@ -43,7 +43,7 @@ public class AegisMixinPlugin implements IMixinConfigPlugin {
         String pkg = name.substring(0, name.indexOf('.'));
         return switch (pkg) {
             case "access" -> true;
-            case "frame" -> Features.FRAME_DECODER || Features.PREPENDER;
+            case "frame" -> name.startsWith("frame.PacketEncoderHeadroom") ? Features.PREPENDER : Features.FRAME_DECODER || Features.PREPENDER;
             case "compression" -> Features.COMPRESSION;
             case "encryption" -> Features.ENCRYPTION;
             case "varint" -> Features.FAST_VARINT;

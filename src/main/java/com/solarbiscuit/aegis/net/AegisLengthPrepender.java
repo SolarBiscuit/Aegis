@@ -10,9 +10,10 @@ import net.minecraft.network.protocol.PacketFlow;
 /**
  * Frame length prepender.
  * <ul>
- * <li>Zero-copy mode: the length is written into its own small buffer and both buffers are written in order (the same
- * thing Netty's LengthFieldPrepender does). Vanilla copies every outgoing packet into a new buffer just to put up to
- * three bytes in front of it.</li>
+ * <li>Zero-copy mode: the length is written into the spare bytes in front of the packet ({@link Headroom}). A buffer
+ * without them, or one that may be shared, gets its length as a small buffer of its own, and both are written in order
+ * (the same thing Netty's LengthFieldPrepender does). Vanilla copies every outgoing packet into a new buffer just to put
+ * up to three bytes in front of it.</li>
  * <li>Allows 4-5 byte lengths up to the sending direction's limit (vanilla: "unable to fit X into 3").</li>
  * </ul>
  * Extends the vanilla class so {@code instanceof} checks elsewhere keep working.
@@ -33,20 +34,28 @@ public class AegisLengthPrepender extends Varint21LengthFieldPrepender {
             return;
         }
         int length = buf.readableBytes();
+        int size = VarInts.size(length);
         ByteBuf header;
         try {
             checkLength(length);
-            header = ctx.alloc().ioBuffer(VarInts.size(length));
+            if (Headroom.usable(buf, size)) {
+                Headroom.prependVarInt(buf, length, size);
+                header = null;
+            } else {
+                header = ctx.alloc().ioBuffer(size);
+            }
         } catch (Throwable e) {
             // Netty fails the promise but does not release a message whose write threw; up to 0.5.5 a failed header
             // allocation (out of direct memory) leaked the whole packet.
             buf.release();
             throw e;
         }
-        VarInts.write(header, length);
-        // The header's own promise is void: if it fails, the frame write right after it fails the same way and
-        // reports through the caller's promise.
-        ctx.write(header, ctx.voidPromise());
+        if (header != null) {
+            VarInts.write(header, length);
+            // The header's own promise is void: if it fails, the frame write right after it fails the same way and
+            // reports through the caller's promise.
+            ctx.write(header, ctx.voidPromise());
+        }
         ctx.write(buf, promise);
     }
 

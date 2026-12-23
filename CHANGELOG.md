@@ -1,5 +1,17 @@
 ## Before each jar rebuild: bump mod_version in gradle.properties (+0.0.1 per change, +0.1.0 when a change adds/removes 500+ lines, +1.0.0 only on request) and prepend an entry here.
 
+Aegis 1.20.1-0.7.1
+2026-12-23
+
+Outgoing packets are no longer copied to put headers in front of them. The bytes on the wire are exactly the same as before, and with Java compression the same as vanilla's.
+- Every packet is now encoded 6 bytes into its buffer, and the size and length headers are written into that gap. Before, a packet below the compression threshold (most of them) was copied once to put a zero byte in front, and its length went out as a second small buffer, which with encryption on also meant a second cipher call. Follows pipeline.zeroCopyPrepender. Buffers that may share memory with another one (duplicates, slices, composites, anything still referenced elsewhere) are never written to; they take the old path. Tests: HeadroomTest (byte-identical to vanilla at every header size, and shared memory stays untouched), gametest HeadroomGameTest.
+- The buffer for a compressed packet is now sized with libdeflate's real worst case. The old estimate was too small for large packets that do not compress (from about 37 KB of random data), and libdeflate then had to compress the whole packet a second time. Test: incompressibleDataFitsTheFirstBuffer.
+
+Measured (OutboundBench, Windows, Temurin 17, 0.7.0 -> 0.7.1, 8-128 byte packets):
+- compression on, below the threshold: 400-419 -> 237-239 ns per packet; no compression: 333 -> 226-229 ns.
+- the same with vanilla's AES: 1,957-1,976 -> 1,668-1,694 ns.
+- 8-32 KB packets that are compressed: no difference (the time is all compression). Every packet leaves as one buffer instead of two.
+
 Aegis 1.20.1-0.7.0
 2026-12-23
 

@@ -23,6 +23,7 @@
     "flush.ConnectionFlushMixin",
     "flush.ServerChunkCacheFlushMixin",
     "frame.ConnectionSerializationMixin",
+    "frame.PacketEncoderHeadroomMixin",
     "leaks.ClientboundCustomPayloadPacketHeapCopyMixin",
     "leaks.ClientboundCustomQueryPacketHeapCopyMixin",
     "leaks.LegacyQueryHandlerMixin",

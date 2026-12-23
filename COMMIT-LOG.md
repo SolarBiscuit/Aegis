@@ -3,6 +3,12 @@
 Commit messages per built version, newest first. Since 2026-12-23 releases are committed locally as they are finished and
 pushed only after testing is complete.
 
+## 0.7.1 (2026-12-23)
+
+```
+0.7.1: write packet headers in place instead of copying
+```
+
 ## 0.7.0 (2026-12-23)
 
 ```
