@@ -359,8 +359,7 @@ class PipelineBench {
         }
         Result accept = measure(addresses.length, () -> {
             for (java.net.InetAddress a : addresses) {
-                throttle.tryAccept(a);
-                throttle.leftPending(a);
+                throttle.tryAccept(a).leftPending();
             }
             clock[0] += 3000;
         });

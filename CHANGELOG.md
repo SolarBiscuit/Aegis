@@ -1,5 +1,15 @@
 ## Before each jar rebuild: bump mod_version in gradle.properties (+0.0.1 per change, +0.1.0 when a change adds/removes 500+ lines, +1.0.0 only on request) and prepend an entry here.
 
+Aegis 1.20.1-0.8.0
+2026-12-23
+
+The connection throttle under a large flood (roadmap H5). Over 500 changed lines with the tests, hence 0.8.0. No config changes.
+- One IPv6 /48 can no longer switch the throttle off for everyone. Addresses are limited per /64, but hosting companies hand out whole /48s, which are 65,536 of those: exactly as many as the throttle tracks. One rented server could fill the table, and every new address after that was let in without a limit. Now 64 /64s of a /48 get an entry of their own at the same time, and the rest of that /48 shares one. Test: oneSlash48CannotFillTheTable. A flood from very many different /48s or IPv4 addresses can still fill the table, as before; nobody is locked out by that.
+- A flood from one /48 is also one line in the log instead of one per /64.
+- Cleaning up the table is spread over the connections that come in, 1,024 entries at a time, instead of one connection doing all 65,536 while the players on its Netty thread wait. Slowest connection with a full table (Windows, Temurin 17): 0.77 ms before, 0.03 ms now. Test: sweepIsSpreadOverConnections.
+- Refusing a connection builds no text any more unless a log line is actually written.
+- A connection that logs in or closes is always taken off the entry it was counted on. Tests: pendingIsTakenOffTheEntryItWasCountedOn, ticketCountsOnlyOnce, entryRemovedByTheSweepIsNotUsedAgain (four threads).
+
 Aegis 1.20.1-0.7.1
 2026-12-23
 

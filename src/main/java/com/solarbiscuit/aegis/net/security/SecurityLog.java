@@ -31,8 +31,8 @@ import org.apache.logging.log4j.Logger;
  * fail2ban or CrowdSec can act on it:
  * {@code 2026-11-05T13:40:00+0100 reason=OVERSIZED_FRAME ip=203.0.113.7 count=1 detail="..."}</li>
  * </ul>
- * "Address" means what the throttle counts: an IPv4 address or an IPv6 /64, so cycling through the addresses of one
- * /64 does not get a line each. The line still names the address of the event that wrote it. At most {@code maxKeys}
+ * "Address" means what the throttle counts: an IPv4 address, an IPv6 /64 or (in a flood) a /48, so cycling through the
+ * addresses of one block does not get a line each. The line still names the address of the event that wrote it. At most {@code maxKeys}
  * address + reason pairs are remembered per map; beyond that (a flood from more addresses than that inside one
  * interval) the rest share one limiter, so memory stays bounded and those events are still counted. A full map is
  * scanned for idle entries at most once per interval, so during such a flood each event costs O(1) on its Netty thread
@@ -49,8 +49,8 @@ public final class SecurityLog {
     private final LongSupplier clock;
     private final Path file;
     private final int maxKeys;
-    private final ConcurrentHashMap<String, Limiter> console = new ConcurrentHashMap<>();
-    private final ConcurrentHashMap<String, Limiter> fileLimits = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<AddressKey, Limiter> console = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<AddressKey, Limiter> fileLimits = new ConcurrentHashMap<>();
     private final Limiter consoleOverflow = new Limiter();
     private final Limiter fileOverflow = new Limiter();
     private final AtomicLong consoleEvicted = new AtomicLong(Long.MIN_VALUE);
@@ -104,12 +104,16 @@ public final class SecurityLog {
     }
 
     public void record(InetAddress address, Offence reason, String detail) {
+        record(address, AddressKey.of(address), reason, detail);
+    }
+
+    /** {@code countedBy}: what the throttle counted the address by, so a flood from one /48 is one line too. */
+    void record(InetAddress address, AddressKey countedBy, Offence reason, String detail) {
         long now = this.clock.getAsLong();
-        String ip = address.getHostAddress();
-        String key = reason.name() + ' ' + ConnectionThrottle.key(address).getHostAddress();
+        AddressKey key = countedBy.tagged(reason.ordinal());
         int n = limiter(this.console, this.consoleOverflow, this.consoleEvicted, key, now, CONSOLE_INTERVAL_MILLIS).hit(now, CONSOLE_INTERVAL_MILLIS);
         if (n > 0) {
-            LOGGER.warn("Connection from {} refused/closed: {}{}{}", ip, reason, n > 1 ? " (" + n + " times since the last message)" : "",
+            LOGGER.warn("Connection from {} refused/closed: {}{}{}", address.getHostAddress(), reason, n > 1 ? " (" + n + " times since the last message)" : "",
                     detail == null || detail.isEmpty() ? "" : " - " + detail);
             if ((reason == Offence.THROTTLE_RATE || reason == Offence.THROTTLE_PENDING) && !this.hintShown) {
                 this.hintShown = true;
@@ -120,12 +124,12 @@ public final class SecurityLog {
         if (this.file != null) {
             int m = limiter(this.fileLimits, this.fileOverflow, this.fileEvicted, key, now, FILE_INTERVAL_MILLIS).hit(now, FILE_INTERVAL_MILLIS);
             if (m > 0) {
-                enqueue(line(OffsetDateTime.now().truncatedTo(ChronoUnit.SECONDS), reason, ip, m, detail));
+                enqueue(line(OffsetDateTime.now().truncatedTo(ChronoUnit.SECONDS), reason, address.getHostAddress(), m, detail));
             }
         }
     }
 
-    private Limiter limiter(ConcurrentHashMap<String, Limiter> map, Limiter overflow, AtomicLong lastEvict, String key, long now, long interval) {
+    private Limiter limiter(ConcurrentHashMap<AddressKey, Limiter> map, Limiter overflow, AtomicLong lastEvict, AddressKey key, long now, long interval) {
         Limiter l = map.get(key);
         if (l == null) {
             if (map.size() >= this.maxKeys) {

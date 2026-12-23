@@ -1,11 +1,11 @@
 package com.solarbiscuit.aegis.net.security;
 
-import java.net.Inet6Address;
 import java.net.InetAddress;
-import java.net.UnknownHostException;
-import java.util.Arrays;
+import java.util.Iterator;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.LongSupplier;
 
@@ -19,12 +19,18 @@ import com.google.common.net.InetAddresses;
  * <li>Pending connections: at most {@code maxPending} at once that have not reached PLAY.</li>
  * <li>Bans: an address that broke the protocol (see {@link Offence}) is refused for {@code banMillis}.</li>
  * </ul>
- * IPv6 addresses are grouped by /64, the block a single host or household usually gets. Loopback and trusted addresses
- * are never limited. Thread-safe: called from every Netty thread.
+ * IPv6 addresses are grouped by /64, the block a single host or household usually gets. Hosting companies hand out whole
+ * /48s, which are 65,536 of those, enough for one server to fill the table; so once {@link #MAX_PER_48} /64s of one /48
+ * are tracked, the rest of that /48 shares a single entry. Loopback and trusted addresses are never limited.
+ * Thread-safe: called from every Netty thread.
  */
 public final class ConnectionThrottle {
     /** Above this many tracked addresses new addresses are let through untracked, so memory stays bounded in a flood. */
     static final int MAX_TRACKED = 65536;
+    /** /64s of one /48 that get an entry of their own at the same time. */
+    static final int MAX_PER_48 = 64;
+    /** Entries one connection looks at for the sweep, instead of the whole table at once (measured: 0.03 ms, not 0.8). */
+    static final int SWEEP_STEP = 1024;
 
     public enum Verdict {
         ALLOW, RATE, PENDING, BANNED, UNTRACKED
@@ -36,9 +42,14 @@ public final class ConnectionThrottle {
     private final long banMillis;
     private final List<Cidr> trusted;
     private final LongSupplier clock;
-    private final ConcurrentHashMap<InetAddress, Entry> entries = new ConcurrentHashMap<>();
-    private final AtomicLong lastSweep;
+    private final ConcurrentHashMap<AddressKey, Entry> entries = new ConcurrentHashMap<>();
+    /** /48 -> how many of its /64s are in {@link #entries}. */
+    private final ConcurrentHashMap<AddressKey, Integer> per48 = new ConcurrentHashMap<>();
     private final AtomicLong sweeps = new AtomicLong();
+    /** Taken by the one thread that sweeps; guards the two fields below. */
+    private final AtomicBoolean sweeping = new AtomicBoolean();
+    private Iterator<Map.Entry<AddressKey, Entry>> sweepPosition;
+    private volatile long nextSweep;
 
     public ConnectionThrottle(int burst, long windowMillis, int maxPending, long banMillis, List<Cidr> trusted, LongSupplier clock) {
         this.burst = burst;
@@ -47,7 +58,45 @@ public final class ConnectionThrottle {
         this.banMillis = banMillis;
         this.trusted = List.copyOf(trusted);
         this.clock = clock;
-        this.lastSweep = new AtomicLong(clock.getAsLong());
+        this.nextSweep = clock.getAsLong() + windowMillis;
+    }
+
+    /**
+     * The answer to a new connection. An allowed one counts as pending, on the entry it was counted on, until
+     * {@link #leftPending} (its address may be counted on another entry by then).
+     */
+    public static final class Ticket {
+        private static final Ticket UNTRACKED = new Ticket(Verdict.UNTRACKED, null, null);
+
+        private final Verdict verdict;
+        private final AddressKey key;
+        private Entry pendingOn;
+
+        private Ticket(Verdict verdict, AddressKey key, Entry pendingOn) {
+            this.verdict = verdict;
+            this.key = key;
+            this.pendingOn = pendingOn;
+        }
+
+        public Verdict verdict() {
+            return this.verdict;
+        }
+
+        /** What the connection was counted by. */
+        AddressKey key() {
+            return this.key;
+        }
+
+        /** The connection reached PLAY or closed. Only the first call counts. */
+        public synchronized void leftPending() {
+            Entry entry = this.pendingOn;
+            this.pendingOn = null;
+            if (entry != null) {
+                synchronized (entry) {
+                    entry.pending--;
+                }
+            }
+        }
     }
 
     private static final class Entry {
@@ -81,28 +130,37 @@ public final class ConnectionThrottle {
         return false;
     }
 
-    /**
-     * Decides about a new connection from {@code address}. On {@link Verdict#ALLOW} the connection counts as pending until
-     * {@link #leftPending} is called for it (exactly once).
-     */
-    public Verdict tryAccept(InetAddress address) {
+    /** Decides about a new connection from {@code address}. */
+    public Ticket tryAccept(InetAddress address) {
         if (isExempt(address)) {
-            return Verdict.UNTRACKED;
+            return Ticket.UNTRACKED;
         }
         long now = this.clock.getAsLong();
         sweepIfDue(now);
-        InetAddress key = key(address);
         while (true) {
+            AddressKey key = countedBy(address);
             Entry entry = entry(key, now);
             if (entry == null) {
-                return Verdict.UNTRACKED;
+                return Ticket.UNTRACKED;
             }
             synchronized (entry) {
                 if (!entry.removed) {
-                    return decide(entry, now);
+                    Verdict verdict = decide(entry, now);
+                    return new Ticket(verdict, key, verdict == Verdict.ALLOW ? entry : null);
                 }
             }
+            forget(key, entry);
         }
+    }
+
+    /** The address or /64 itself, or its /48 if that already has {@link #MAX_PER_48} others in the table. */
+    AddressKey countedBy(InetAddress address) {
+        AddressKey key = AddressKey.of(address);
+        AddressKey slash48 = key.slash48();
+        if (slash48 != null && !this.entries.containsKey(key) && this.per48.getOrDefault(slash48, 0) >= MAX_PER_48) {
+            return slash48;
+        }
+        return key;
     }
 
     /** Called with the entry's lock held. */
@@ -122,26 +180,14 @@ public final class ConnectionThrottle {
         return Verdict.ALLOW;
     }
 
-    /** A connection allowed by {@link #tryAccept} reached PLAY or closed. */
-    public void leftPending(InetAddress address) {
-        Entry entry = this.entries.get(key(address));
-        if (entry != null) {
-            synchronized (entry) {
-                if (entry.pending > 0) {
-                    entry.pending--;
-                }
-            }
-        }
-    }
-
-    /** Refuses every connection from {@code address} (its /64 for IPv6) for the ban time. Returns whether it banned. */
+    /** Refuses every connection counted like {@code address} for the ban time. Returns whether it banned. */
     public boolean ban(InetAddress address) {
         if (this.banMillis <= 0 || isExempt(address)) {
             return false;
         }
         long now = this.clock.getAsLong();
-        InetAddress key = key(address);
         while (true) {
+            AddressKey key = countedBy(address);
             Entry entry = entry(key, now);
             if (entry == null) {
                 return false;
@@ -152,19 +198,36 @@ public final class ConnectionThrottle {
                     return true;
                 }
             }
+            forget(key, entry);
         }
     }
 
     /** The entry for {@code key}, created if needed; null when too many addresses are tracked already. */
-    private Entry entry(InetAddress key, long now) {
+    private Entry entry(AddressKey key, long now) {
         Entry entry = this.entries.get(key);
         if (entry == null) {
             if (this.entries.size() >= MAX_TRACKED) {
                 return null;
             }
-            entry = this.entries.computeIfAbsent(key, k -> new Entry(this.burst, now));
+            entry = this.entries.computeIfAbsent(key, k -> {
+                AddressKey slash48 = k.slash48();
+                if (slash48 != null) {
+                    this.per48.merge(slash48, 1, Integer::sum);
+                }
+                return new Entry(this.burst, now);
+            });
         }
         return entry;
+    }
+
+    /** Takes an entry marked as removed out of the table (whoever sees it first; the rest find it gone). */
+    private void forget(AddressKey key, Entry entry) {
+        if (this.entries.remove(key, entry)) {
+            AddressKey slash48 = key.slash48();
+            if (slash48 != null) {
+                this.per48.computeIfPresent(slash48, (k, n) -> n == 1 ? null : n - 1);
+            }
+        }
     }
 
     private void refill(Entry entry, long now) {
@@ -176,24 +239,42 @@ public final class ConnectionThrottle {
     }
 
     /**
-     * Drops addresses that have nothing left to remember, at most once per window and on one thread: the thread whose
-     * compare-and-set wins sweeps, the others carry on (up to 0.5.5 several Netty threads could sweep all 65,536 entries
-     * at the same time).
+     * Drops addresses that have nothing left to remember. A sweep starts at most once per window, and each new connection
+     * does {@link #SWEEP_STEP} entries of it, on one thread at a time (up to 0.7.1 one connection did all 65,536, while the
+     * players on its Netty thread waited).
      */
     private void sweepIfDue(long now) {
-        long last = this.lastSweep.get();
-        if (now - last < this.windowMillis || !this.lastSweep.compareAndSet(last, now)) {
+        if (now < this.nextSweep || !this.sweeping.compareAndSet(false, true)) {
             return;
         }
-        this.sweeps.incrementAndGet();
-        this.entries.entrySet().removeIf(e -> {
-            Entry entry = e.getValue();
-            synchronized (entry) {
-                refill(entry, now);
-                entry.removed = entry.pending == 0 && entry.tokens >= this.burst && now >= entry.bannedUntil;
-                return entry.removed;
+        try {
+            if (now < this.nextSweep) {
+                return; // another thread finished the sweep in between
             }
-        });
+            if (this.sweepPosition == null) {
+                this.sweeps.incrementAndGet();
+                this.sweepPosition = this.entries.entrySet().iterator();
+            }
+            for (int i = 0; i < SWEEP_STEP && this.sweepPosition.hasNext(); i++) {
+                Map.Entry<AddressKey, Entry> e = this.sweepPosition.next();
+                Entry entry = e.getValue();
+                boolean idle;
+                synchronized (entry) {
+                    refill(entry, now);
+                    idle = entry.pending == 0 && entry.tokens >= this.burst && now >= entry.bannedUntil;
+                    entry.removed |= idle;
+                }
+                if (idle) {
+                    forget(e.getKey(), entry);
+                }
+            }
+            if (!this.sweepPosition.hasNext()) {
+                this.sweepPosition = null;
+                this.nextSweep = now + this.windowMillis;
+            }
+        } finally {
+            this.sweeping.set(false);
+        }
     }
 
     int tracked() {
@@ -202,20 +283,6 @@ public final class ConnectionThrottle {
 
     long sweeps() {
         return this.sweeps.get();
-    }
-
-    /** IPv4 as is, IPv6 reduced to its /64. */
-    static InetAddress key(InetAddress address) {
-        if (address instanceof Inet6Address) {
-            byte[] b = Arrays.copyOf(address.getAddress(), 16);
-            Arrays.fill(b, 8, 16, (byte) 0);
-            try {
-                return InetAddress.getByAddress(b);
-            } catch (UnknownHostException e) {
-                return address; // cannot happen for 16 bytes
-            }
-        }
-        return address;
     }
 
     /** An address block, "203.0.113.7", "10.0.0.0/8" or "2001:db8::/32". */

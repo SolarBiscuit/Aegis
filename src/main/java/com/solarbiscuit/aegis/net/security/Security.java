@@ -8,7 +8,6 @@ import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -29,8 +28,8 @@ import net.minecraft.network.ConnectionProtocol;
  */
 public final class Security {
     private static final Logger LOGGER = LogManager.getLogger("Aegis");
-    /** Set on a connection that counts as pending in the throttle; cleared (once) when it reaches PLAY or closes. */
-    private static final AttributeKey<AtomicBoolean> PENDING = AttributeKey.valueOf("aegis_pending");
+    /** Set on a connection that counts as pending in the throttle, until it reaches PLAY or closes. */
+    private static final AttributeKey<ConnectionThrottle.Ticket> PENDING = AttributeKey.valueOf("aegis_pending");
 
     /**
      * Everything read from config, published once through this one volatile field, so every thread (Netty threads and the
@@ -109,20 +108,15 @@ public final class Security {
         if (t == null || address == null) {
             return;
         }
-        ConnectionThrottle.Verdict verdict = t.tryAccept(address);
-        switch (verdict) {
+        ConnectionThrottle.Ticket ticket = t.tryAccept(address);
+        switch (ticket.verdict()) {
             case ALLOW -> {
-                AtomicBoolean pending = new AtomicBoolean(true);
-                channel.attr(PENDING).set(pending);
-                channel.closeFuture().addListener(f -> {
-                    if (pending.getAndSet(false)) {
-                        t.leftPending(address);
-                    }
-                });
+                channel.attr(PENDING).set(ticket);
+                channel.closeFuture().addListener(f -> ticket.leftPending());
             }
-            case RATE -> refuse(s, channel, address, Offence.THROTTLE_RATE);
-            case PENDING -> refuse(s, channel, address, Offence.THROTTLE_PENDING);
-            case BANNED -> refuse(s, channel, address, Offence.BANNED);
+            case RATE -> refuse(s, channel, address, ticket, Offence.THROTTLE_RATE);
+            case PENDING -> refuse(s, channel, address, ticket, Offence.THROTTLE_PENDING);
+            case BANNED -> refuse(s, channel, address, ticket, Offence.BANNED);
             case UNTRACKED -> {
             }
         }
@@ -156,9 +150,9 @@ public final class Security {
         channel.closeFuture().addListener(f -> timeout.cancel(false));
     }
 
-    private static void refuse(State s, Channel channel, InetAddress address, Offence reason) {
+    private static void refuse(State s, Channel channel, InetAddress address, ConnectionThrottle.Ticket ticket, Offence reason) {
         abort(channel);
-        s.log().record(address, reason, null);
+        s.log().record(address, ticket.key(), reason, null);
     }
 
     /**
@@ -176,13 +170,9 @@ public final class Security {
 
     /** A server connection reached PLAY: it no longer counts against its address's pending limit. */
     public static void loggedIn(Channel channel) {
-        AtomicBoolean pending = channel.attr(PENDING).get();
-        ConnectionThrottle t = pending != null ? state().throttle() : null;
-        if (pending != null && t != null && pending.getAndSet(false)) {
-            InetAddress address = address(channel);
-            if (address != null) {
-                t.leftPending(address);
-            }
+        ConnectionThrottle.Ticket ticket = channel.attr(PENDING).get();
+        if (ticket != null) {
+            ticket.leftPending();
         }
     }
 
@@ -206,6 +196,6 @@ public final class Security {
         if (reason.bans && t != null) {
             t.ban(address);
         }
-        s.log().record(address, reason, detail);
+        s.log().record(address, t != null ? t.countedBy(address) : AddressKey.of(address), reason, detail);
     }
 }
