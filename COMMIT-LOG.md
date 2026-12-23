@@ -7,6 +7,8 @@ pushed only after testing is complete.
 
 ```
 0.8.0: one IPv6 /48 cannot fill the connection throttle
+
+README: describe 0.6.1 to 0.8.0 and the planned libraries
 ```
 
 ## 0.7.1 (2026-12-23)
