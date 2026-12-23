@@ -51,6 +51,14 @@ public abstract class ChunkMapEntityLookupMixin {
         }
     }
 
+    /** If the redirect did not apply (both are optional), nothing else would drop the reference to the chunk. */
+    @Inject(method = "playerLoadedChunk", at = @At("RETURN"), require = 0)
+    private void aegis$forgetChunk(ServerPlayer player, MutableObject<ClientboundLevelChunkWithLightPacket> packet, LevelChunk chunk, CallbackInfo ci) {
+        if (this.level.getServer().isSameThread()) {
+            this.aegis$sendingChunk = null;
+        }
+    }
+
     @Redirect(method = "playerLoadedChunk", require = 0,
             at = @At(value = "FIELD", target = "Lnet/minecraft/server/level/ChunkMap;entityMap:Lit/unimi/dsi/fastutil/ints/Int2ObjectMap;", opcode = 180))
     private Int2ObjectMap<ChunkMap.TrackedEntity> aegis$entitiesInChunk(ChunkMap self) {
