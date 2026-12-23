@@ -3,6 +3,14 @@
 Commit messages per built version, newest first. Since 2026-12-23 releases are committed locally as they are finished and
 pushed only after testing is complete.
 
+## 0.7.0 (2026-12-23)
+
+```
+Drop the chunk reference when playerLoadedChunk returns
+
+0.7.0: flush holds that work while packets are still queued
+```
+
 ## 0.6.1 (2026-12-23)
 
 ```

@@ -28,7 +28,6 @@ import com.solarbiscuit.aegis.net.cipher.CipherInstaller;
 import com.solarbiscuit.aegis.net.compression.AegisCompressDecoder;
 import com.solarbiscuit.aegis.net.compression.AegisCompressEncoder;
 import com.solarbiscuit.aegis.net.compression.CompressionInstaller;
-import com.solarbiscuit.aegis.net.flush.FlushControl;
 import com.velocitypowered.natives.compression.JavaVelocityCompressor;
 import com.velocitypowered.natives.compression.VelocityCompressor;
 import com.velocitypowered.natives.encryption.VelocityCipher;
@@ -406,31 +405,5 @@ class ConnectionFixesTest {
         assertFalse(ReadTimeouts.raise(other, 120));
         assertSame(foreign, other.pipeline().get("timeout"));
         other.finishAndReleaseAll();
-    }
-
-    // ---- per-tick flush of writes nobody flushed ----
-
-    @Test
-    void tickFlushesWritesThatWereNeverFlushed() {
-        FlushControl.Handler handler = new FlushControl.Handler();
-        EmbeddedChannel ch = new EmbeddedChannel();
-        ch.pipeline().addFirst(FlushControl.HANDLER_NAME, handler);
-
-        FlushControl.onConnectionTick(ch);
-        assertNull(ch.readOutbound(), "nothing written, nothing to flush");
-
-        ch.write(Unpooled.wrappedBuffer(new byte[100])); // a mod writing without flushing
-        assertNull(ch.readOutbound());
-        assertTrue(handler.hasUnflushedWrites());
-        FlushControl.onConnectionTick(ch);
-        ByteBuf out = ch.readOutbound();
-        assertEquals(100, out.readableBytes());
-        out.release();
-        assertFalse(handler.hasUnflushedWrites());
-
-        ch.writeAndFlush(Unpooled.wrappedBuffer(new byte[10]));
-        assertFalse(handler.hasUnflushedWrites(), "vanilla's writeAndFlush leaves nothing for the tick");
-        ((ByteBuf) ch.readOutbound()).release();
-        assertFalse(ch.finish());
     }
 }

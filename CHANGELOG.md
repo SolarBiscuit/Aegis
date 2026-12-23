@@ -1,5 +1,15 @@
 ## Before each jar rebuild: bump mod_version in gradle.properties (+0.0.1 per change, +0.1.0 when a change adds/removes 500+ lines, +1.0.0 only on request) and prepend an entry here.
 
+Aegis 1.20.1-0.7.0
+2026-12-23
+
+Flush batching reworked. Over 500 changed lines with the tests, hence 0.7.0. No config changes.
+- Flush batching (flush.consolidate) stopped working when it was needed most. The server thread marked a connection as held, sent its packets, and cleared the mark again, but those packets are tasks that the connection's Netty thread runs later. If that thread was still busy when the mark was cleared, every packet left in its queue was flushed to the socket by itself, as in vanilla. In the test that reproduces it, 100 packets sent during one hold caused 101 flushes; now it is 1. The start and end of a hold are now queued in line with the packets, and only the Netty thread decides whether to flush. Test: FlushHoldTest.packetsStillQueuedWhenTheHoldEndsGoOutInOneFlush.
+- Players who were sent nothing are no longer flushed. Every hold used to end with a flush for every player in the level, 20 times a second, which woke each connection's Netty thread for nothing (the very wake-up this module says it removes). A hold now queues nothing until the first packet is sent. Test: holdWithNothingSentQueuesNothing.
+- Holding connections no longer allocates: the lists built for every level tick are reused, and the flush handler is a field on the connection instead of a pipeline lookup by name.
+- Unchanged: packet order, the early flush once 64 KiB are waiting, the flush before closing, and the per-tick safety net for a hold that was never released.
+- Chunk entity lookup (server.chunkEntityLookup): the reference to the chunk being sent is always dropped when the method returns. It could only stay behind if another mod prevented one of the two injections from applying.
+
 Aegis 1.20.1-0.6.1
 2026-12-23
 

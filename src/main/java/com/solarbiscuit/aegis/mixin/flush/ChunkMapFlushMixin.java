@@ -23,47 +23,49 @@ import net.minecraft.server.level.ServerPlayer;
 @Mixin(value = ChunkMap.class, priority = 1100)
 public abstract class ChunkMapFlushMixin {
     @Unique
-    private final ArrayDeque<FlushControl.Batch> aegis$batches = new ArrayDeque<>();
+    private final ArrayDeque<FlushControl.Handler> aegis$held = new ArrayDeque<>();
+
+    @Unique
+    private boolean aegis$releaseLast() {
+        FlushControl.Handler handler = this.aegis$held.poll();
+        if (handler != null) {
+            handler.release();
+        }
+        return handler != null;
+    }
 
     @Inject(method = "updatePlayerStatus", at = @At("HEAD"))
     private void aegis$holdOnStatus(ServerPlayer player, boolean added, CallbackInfo ci) {
-        this.aegis$batches.push(FlushControl.hold(player));
+        this.aegis$held.push(FlushControl.hold(player));
     }
 
     @Inject(method = "updatePlayerStatus", at = @At("RETURN"))
     private void aegis$releaseOnStatus(ServerPlayer player, boolean added, CallbackInfo ci) {
-        FlushControl.Batch batch = this.aegis$batches.poll();
-        if (batch != null) {
-            batch.release();
-        }
+        aegis$releaseLast();
     }
 
     @Inject(method = "move", at = @At("HEAD"))
     private void aegis$holdOnMove(ServerPlayer player, CallbackInfo ci) {
-        // Only a chunk change sends chunks; holding on every movement packet would add a flush instead of saving one.
+        // Only a chunk change sends chunks.
         SectionPos last = player.getLastSectionPos();
         boolean crossesChunk = last.x() != SectionPos.blockToSectionCoord(player.getBlockX())
                 || last.z() != SectionPos.blockToSectionCoord(player.getBlockZ());
-        this.aegis$batches.push(crossesChunk ? FlushControl.hold(player) : FlushControl.Batch.none());
+        this.aegis$held.push(crossesChunk ? FlushControl.hold(player) : FlushControl.NOT_HELD);
     }
 
     @Inject(method = "move", at = @At("RETURN"))
     private void aegis$releaseOnMove(ServerPlayer player, CallbackInfo ci) {
-        FlushControl.Batch batch = this.aegis$batches.poll();
-        if (batch != null) {
-            batch.release();
-        }
+        aegis$releaseLast();
     }
 
     /**
      * A movement packet whose handling threw (logged and skipped by the server) never reached RETURN; release whatever
-     * it left behind once per tick, so no batch (and the channel it references) is kept.
+     * it left behind once per tick, so no hold (and the connection it references) is kept.
      */
     @Inject(method = "tick()V", at = @At("HEAD"))
     private void aegis$releaseLeftovers(CallbackInfo ci) {
-        FlushControl.Batch batch;
-        while ((batch = this.aegis$batches.poll()) != null) {
-            batch.release();
+        while (aegis$releaseLast()) {
+            // keep going until nothing is held
         }
     }
 }

@@ -24,7 +24,6 @@ import com.solarbiscuit.aegis.net.cipher.AegisCipherEncoder;
 import com.solarbiscuit.aegis.net.compression.AegisCompressDecoder;
 import com.solarbiscuit.aegis.net.compression.AegisCompressEncoder;
 import com.solarbiscuit.aegis.net.compression.SharedCompressor;
-import com.solarbiscuit.aegis.net.flush.FlushControl;
 import com.velocitypowered.natives.compression.JavaVelocityCompressor;
 import com.velocitypowered.natives.encryption.JavaVelocityCipher;
 
@@ -399,29 +398,5 @@ class PipelineTest {
         assertArrayEquals(copy, plain);
         assertFalse(enc.finish());
         assertFalse(dec.finish());
-    }
-
-    @Test
-    void flushHandlerHoldsAndReleases() {
-        FlushControl.Handler handler = new FlushControl.Handler();
-        EmbeddedChannel ch = new EmbeddedChannel(handler);
-        assertTrue(handler.hold());
-        assertFalse(handler.hold(), "a second hold of the same connection is not taken");
-        ch.writeAndFlush(Unpooled.wrappedBuffer(randomBytes(100)));
-        ch.writeAndFlush(Unpooled.wrappedBuffer(randomBytes(100)));
-        assertNull(ch.readOutbound(), "held: nothing flushed yet");
-        handler.release(ch);
-        assertEquals(200, readAll(ch, false).length);
-
-        // While held, a flush still goes through once 64 KiB are waiting.
-        assertTrue(handler.hold());
-        ch.writeAndFlush(Unpooled.wrappedBuffer(randomBytes(70 * 1024)));
-        assertEquals(70 * 1024, readAll(ch, false).length);
-        // Closing flushes what is held.
-        ch.writeAndFlush(Unpooled.wrappedBuffer(randomBytes(10)));
-        assertNull(ch.readOutbound());
-        ch.close();
-        assertEquals(10, readAll(ch, false).length);
-        assertFalse(ch.finish());
     }
 }

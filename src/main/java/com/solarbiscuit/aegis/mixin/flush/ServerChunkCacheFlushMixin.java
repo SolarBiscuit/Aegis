@@ -24,23 +24,15 @@ public abstract class ServerChunkCacheFlushMixin {
     ServerLevel level;
 
     @Unique
-    private FlushControl.Batch aegis$batch;
+    private final FlushControl.Batch aegis$batch = new FlushControl.Batch();
 
     @Inject(method = "tickChunks", at = @At("HEAD"))
     private void aegis$holdFlushes(CallbackInfo ci) {
-        FlushControl.Batch previous = this.aegis$batch;
-        if (previous != null) {
-            previous.release(); // the previous tick threw half-way; never leave a hold behind
-        }
-        this.aegis$batch = FlushControl.hold(this.level.players());
+        this.aegis$batch.hold(this.level.players());
     }
 
     @Inject(method = "tickChunks", at = @At("RETURN"))
     private void aegis$releaseFlushes(CallbackInfo ci) {
-        FlushControl.Batch batch = this.aegis$batch;
-        this.aegis$batch = null;
-        if (batch != null) {
-            batch.release();
-        }
+        this.aegis$batch.release();
     }
 }

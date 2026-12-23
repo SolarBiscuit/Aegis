@@ -14,6 +14,8 @@ import com.solarbiscuit.aegis.net.flush.FlushControl;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelHandlerContext;
 import net.minecraft.network.Connection;
+import net.minecraft.network.PacketSendListener;
+import net.minecraft.network.protocol.Packet;
 import net.minecraft.network.protocol.PacketFlow;
 
 /**
@@ -22,7 +24,7 @@ import net.minecraft.network.protocol.PacketFlow;
  * Netty thread of every connection once per tick for nothing. It is kept as the safety net that releases a leaked hold.
  */
 @Mixin(Connection.class)
-public abstract class ConnectionFlushMixin {
+public abstract class ConnectionFlushMixin implements FlushControl.Holder {
     @Shadow
     private Channel channel;
 
@@ -33,23 +35,39 @@ public abstract class ConnectionFlushMixin {
     @Shadow
     public abstract boolean isMemoryConnection();
 
-    /** Set on the event loop (channelActive), read by the server thread (tick). */
+    /** Set on the event loop (channelActive) once the handler is in the pipeline, read by the server thread. */
     @Unique
-    private volatile boolean aegis$flushHandled;
+    private volatile FlushControl.Handler aegis$flushHandler;
+
+    @Override
+    public FlushControl.Handler aegis$flushHandler() {
+        return this.aegis$flushHandler;
+    }
 
     @Inject(method = "channelActive", at = @At("TAIL"), remap = false)
     private void aegis$addFlushHandler(ChannelHandlerContext ctx, CallbackInfo ci) {
         if (this.channel != null && this.receiving == PacketFlow.SERVERBOUND && !this.isMemoryConnection()
                 && this.channel.pipeline().get(FlushControl.HANDLER_NAME) == null) {
-            this.channel.pipeline().addFirst(FlushControl.HANDLER_NAME, new FlushControl.Handler());
-            this.aegis$flushHandled = true;
+            FlushControl.Handler handler = new FlushControl.Handler();
+            this.channel.pipeline().addFirst(FlushControl.HANDLER_NAME, handler);
+            this.aegis$flushHandler = handler;
+        }
+    }
+
+    /** Before the packet's own task is queued, so a hold's begin is in the queue ahead of its first packet. */
+    @Inject(method = "sendPacket", at = @At("HEAD"))
+    private void aegis$beforeSend(Packet<?> packet, PacketSendListener listener, CallbackInfo ci) {
+        FlushControl.Handler handler = this.aegis$flushHandler;
+        if (handler != null) {
+            handler.beforeSend();
         }
     }
 
     @Redirect(method = "tick", at = @At(value = "INVOKE", target = "Lio/netty/channel/Channel;flush()Lio/netty/channel/Channel;", remap = false))
     private Channel aegis$tickFlush(Channel channel) {
-        if (this.aegis$flushHandled) {
-            FlushControl.onConnectionTick(channel);
+        FlushControl.Handler handler = this.aegis$flushHandler;
+        if (handler != null) {
+            handler.onConnectionTick();
             return channel;
         }
         return channel.flush();
