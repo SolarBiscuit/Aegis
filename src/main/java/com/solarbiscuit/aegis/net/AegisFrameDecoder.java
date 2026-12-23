@@ -32,6 +32,23 @@ public class AegisFrameDecoder extends Varint21FrameDecoder {
         this.receiving = receiving;
     }
 
+    /** Everything that handles a client's packet on this thread runs inside this call; see {@link InboundScope}. */
+    @Override
+    public void channelRead(ChannelHandlerContext ctx, Object msg) throws Exception {
+        if (this.receiving != PacketFlow.SERVERBOUND) {
+            super.channelRead(ctx, msg);
+            return;
+        }
+        boolean[] fromClient = InboundScope.cell();
+        boolean before = fromClient[0];
+        fromClient[0] = true;
+        try {
+            super.channelRead(ctx, msg);
+        } finally {
+            fromClient[0] = before;
+        }
+    }
+
     @Override
     protected void decode(ChannelHandlerContext ctx, ByteBuf in, List<Object> out) {
         if (!ctx.channel().isActive()) {

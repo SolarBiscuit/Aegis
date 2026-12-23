@@ -5,6 +5,7 @@ import org.spongepowered.asm.mixin.injection.Constant;
 import org.spongepowered.asm.mixin.injection.ModifyConstant;
 
 import com.solarbiscuit.aegis.config.AegisConfig;
+import com.solarbiscuit.aegis.net.Limits;
 
 import net.minecraft.network.FriendlyByteBuf;
 
@@ -13,7 +14,7 @@ public abstract class FriendlyByteBufLimitsMixin {
     /** "Tried to read NBT tag that was too big" (item stacks with large NBT, e.g. backpacks). */
     @ModifyConstant(method = "readNbt()Lnet/minecraft/nbt/CompoundTag;", constant = @Constant(longValue = 2097152L), require = 0)
     private long aegis$nbtQuota(long original) {
-        return Math.max(original, AegisConfig.nbtQuota);
+        return Limits.nbtQuota(original);
     }
 
     @ModifyConstant(method = "readUtf()Ljava/lang/String;", constant = @Constant(intValue = 32767), require = 0)

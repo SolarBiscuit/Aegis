@@ -82,6 +82,19 @@ public final class Limits {
         return Math.max(VANILLA_MAX_FRAME, maxOutbound(sending));
     }
 
+    /**
+     * NBT size quota for the packet being read on this thread. NBT is the one place where a small packet turns into many
+     * objects (an empty tag in a list costs a byte on the wire and 100 times that on the heap), so what a client sends
+     * gets a tighter quota than what a server sends. A lower {@code limits.nbtQuota} still caps both.
+     */
+    public static long nbtQuota(long vanilla) {
+        long quota = AegisConfig.nbtQuota;
+        if (InboundScope.readingFromClient()) {
+            quota = Math.min(quota, AegisConfig.serverboundNbtQuota);
+        }
+        return Math.max(vanilla, quota);
+    }
+
     private static boolean isPlay(Channel channel) {
         return channel != null && channel.attr(Connection.ATTRIBUTE_PROTOCOL).get() == ConnectionProtocol.PLAY;
     }

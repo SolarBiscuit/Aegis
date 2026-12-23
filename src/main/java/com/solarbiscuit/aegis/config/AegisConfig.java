@@ -59,6 +59,7 @@ public final class AegisConfig {
     public static int clientboundMaxPacket;
     public static int serverboundMaxPacket;
     public static long nbtQuota;
+    public static long serverboundNbtQuota;
     public static int maxStringLength;
     // --- timeouts (Packet Fixer, fixed) ---
     public static boolean timeouts;
@@ -149,6 +150,8 @@ public final class AegisConfig {
         nbtQuota = longValue(props, "limits.nbtQuota", 64L * MIB, 2L * MIB, Long.MAX_VALUE,
                 "NBT size quota for item stacks and other NBT read from packets (\"Tried to read NBT tag that was too big\"), both sides. Bounded by the packet limits above anyway.");
         maxStringLength = integer(props, "limits.maxStringLength", 32767, 32767, 1 << 20,
+        serverboundNbtQuota = longValue(props, "limits.serverboundNbtQuota", 8L * MIB, 2L * MIB, Long.MAX_VALUE,
+                "The same quota for NBT a client sends to the server, modded packets included (vanilla 2 MiB). Lower than nbtQuota because a small packet of nested NBT turns into many objects in memory. Raise it if players are kicked with \"Tried to read NBT tag that was too big\". nbtQuota still applies when it is lower. Needs pipeline.frameDecoder.");
                 "Default maximum length of strings read/written with readUtf()/writeUtf().");
 
         section("Timeouts (from Packet Fixer, fixed)");
