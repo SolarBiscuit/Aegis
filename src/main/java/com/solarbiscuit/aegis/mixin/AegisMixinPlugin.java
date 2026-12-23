@@ -54,7 +54,7 @@ public class AegisMixinPlugin implements IMixinConfigPlugin {
             case "limits" -> name.startsWith("limits.PacketEncoderLimit") ? Features.OUTBOUND_PACKET_LIMIT : Features.LIMITS;
             case "timeouts" -> Features.TIMEOUTS;
             case "login" -> Features.LOGIN_COMPRESSION_ORDER;
-            case "security" -> Features.CONNECTION_THROTTLE;
+            case "security" -> name.startsWith("security.HandshakeTimeout") ? Features.HANDSHAKE_TIMEOUT : Features.CONNECTION_THROTTLE;
             default -> true;
         };
     }

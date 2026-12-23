@@ -72,6 +72,7 @@ public final class AegisConfig {
     public static int throttleWindowSeconds;
     public static int maxPendingPerAddress;
     public static int offenceBanSeconds;
+    public static int handshakeTimeoutSeconds;
     public static String trustedAddresses;
     public static boolean blockLog;
 
@@ -149,9 +150,9 @@ public final class AegisConfig {
                 "Largest packet a client may send to the server once logged in. Before login (handshake, status, login) the vanilla limits always apply, so unauthenticated connections cannot make the server buffer large frames.");
         nbtQuota = longValue(props, "limits.nbtQuota", 64L * MIB, 2L * MIB, Long.MAX_VALUE,
                 "NBT size quota for item stacks and other NBT read from packets (\"Tried to read NBT tag that was too big\"), both sides. Bounded by the packet limits above anyway.");
-        maxStringLength = integer(props, "limits.maxStringLength", 32767, 32767, 1 << 20,
         serverboundNbtQuota = longValue(props, "limits.serverboundNbtQuota", 8L * MIB, 2L * MIB, Long.MAX_VALUE,
                 "The same quota for NBT a client sends to the server, modded packets included (vanilla 2 MiB). Lower than nbtQuota because a small packet of nested NBT turns into many objects in memory. Raise it if players are kicked with \"Tried to read NBT tag that was too big\". nbtQuota still applies when it is lower. Needs pipeline.frameDecoder.");
+        maxStringLength = integer(props, "limits.maxStringLength", 32767, 32767, 1 << 20,
                 "Default maximum length of strings read/written with readUtf()/writeUtf().");
 
         section("Timeouts (from Packet Fixer, fixed)");
@@ -175,6 +176,8 @@ public final class AegisConfig {
                 "Connections one address may have open at once that have not reached the game yet (pings and logins in progress; a Forge login in a big pack takes several seconds).");
         offenceBanSeconds = integer(props, "security.offenceBanSeconds", 60, 0, 86400,
                 "Refuse every connection from an address for this long after it sent something no real client sends (a malformed or oversized frame, a decompression bomb, a preset-dictionary zlib stream). 0 = never ban.");
+        handshakeTimeoutSeconds = integer(props, "security.handshakeTimeoutSeconds", 30, 0, 3600,
+                "Close a connection that has not started logging in this many seconds after it opened (server-list pings take well under a second). Vanilla's 30 s read timeout starts over with every byte, so a client sending one byte now and then could stay connected forever. Works with the throttle off too. 0 = off.");
         trustedAddresses = string(props, "security.trustedAddresses", "",
                 "Comma-separated addresses or CIDR blocks that are never limited or banned, e.g. 203.0.113.7, 10.0.0.0/8, 2001:db8::/32. Add your proxy or load balancer here if every player comes from its address.");
         blockLog = bool(props, "security.blockLog", false,

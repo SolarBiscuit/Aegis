@@ -7,6 +7,7 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import org.apache.logging.log4j.LogManager;
@@ -18,6 +19,9 @@ import com.solarbiscuit.aegis.config.AegisConfig;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelOption;
 import io.netty.util.AttributeKey;
+import io.netty.util.concurrent.ScheduledFuture;
+import net.minecraft.network.Connection;
+import net.minecraft.network.ConnectionProtocol;
 
 /**
  * Server-side connection security: the pre-login throttle, bans for protocol offences, and the security log. Only real
@@ -122,6 +126,34 @@ public final class Security {
             case UNTRACKED -> {
             }
         }
+    }
+
+    /**
+     * Gives a server connection {@code security.handshakeTimeoutSeconds} to start logging in. One scheduled task per
+     * connection, cancelled when it closes; nothing is added to the pipeline. A login has its own limit
+     * (timeouts.loginTimeoutSeconds, counted in ticks by vanilla), so the task does nothing once LOGIN is reached.
+     */
+    public static void armHandshakeTimeout(Channel channel) {
+        InetAddress address = address(channel);
+        if (address == null || ConnectionThrottle.isExempt(address, state().trusted())) {
+            return;
+        }
+        armHandshakeTimeout(channel, AegisConfig.handshakeTimeoutSeconds * 1000L,
+                () -> offence(channel, Offence.PRE_LOGIN_TIMEOUT, "no login after " + AegisConfig.handshakeTimeoutSeconds + " s"));
+    }
+
+    static void armHandshakeTimeout(Channel channel, long millis, Runnable onTimeout) {
+        if (!channel.isOpen()) {
+            return; // the throttle just refused it
+        }
+        ScheduledFuture<?> timeout = channel.eventLoop().schedule(() -> {
+            ConnectionProtocol protocol = channel.attr(Connection.ATTRIBUTE_PROTOCOL).get();
+            if (channel.isOpen() && (protocol == ConnectionProtocol.HANDSHAKING || protocol == ConnectionProtocol.STATUS)) {
+                abort(channel);
+                onTimeout.run();
+            }
+        }, millis, TimeUnit.MILLISECONDS);
+        channel.closeFuture().addListener(f -> timeout.cancel(false));
     }
 
     private static void refuse(State s, Channel channel, InetAddress address, Offence reason) {

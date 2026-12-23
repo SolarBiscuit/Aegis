@@ -37,6 +37,7 @@
     "limits.ServerboundCustomQueryPacketLimitMixin",
     "login.ServerLoginCompressionOrderMixin",
     "security.ConnectionThrottleMixin",
+    "security.HandshakeTimeoutMixin",
     "timeouts.ConnectionReadTimeoutMixin",
     "timeouts.KeepAliveTimeoutMixin",
     "timeouts.ServerLoginTimeoutMixin",

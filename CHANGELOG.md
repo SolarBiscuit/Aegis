@@ -1,5 +1,12 @@
 ## Before each jar rebuild: bump mod_version in gradle.properties (+0.0.1 per change, +0.1.0 when a change adds/removes 500+ lines, +1.0.0 only on request) and prepend an entry here.
 
+Aegis 1.20.1-0.6.1
+2026-12-23
+
+Two gaps an unauthenticated or hostile client could use. Both came out of a review of the network code in December 2026.
+- Handshake timeout (security.handshakeTimeoutSeconds, default 30, 0 = off): a connection that has not started logging in after 30 s is closed. Vanilla's only limit before login is the 30 s read timeout, and that starts over with every byte, so a client sending one byte every 25 s could keep a socket open forever. Logins already have their own limit. It has its own switch, so it also works with the throttle off (behind a proxy). Loopback and security.trustedAddresses are exempt. Logged as PRE_LOGIN_TIMEOUT, which never bans, and the shipped fail2ban filter does not match it. Tests: HandshakeTimeoutTest.
+- NBT from clients has its own quota (limits.serverboundNbtQuota, default 8 MiB). limits.nbtQuota (64 MiB) used to apply in both directions, so a logged-in client could make the server build far more NBT objects than vanilla's 2 MiB allows. Server to client is unchanged. The quota covers everything decoded on the Netty thread, including Forge's modded packets, which are decoded after vanilla's packet decoder has returned. Not covered: a mod that decodes its packet later on the server thread, and connections where pipeline.frameDecoder is off or replaced by another mod; those keep limits.nbtQuota. Tests: InboundScopeTest, gametest NbtQuotaGameTest.
+
 Aegis 1.20.1-0.6.0
 2026-12-07
 

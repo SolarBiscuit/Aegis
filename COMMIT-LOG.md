@@ -1,6 +1,15 @@
 # Commit log
 
-One commit message per built version, newest first, ready to paste. Nothing here is committed automatically.
+Commit messages per built version, newest first. Since 2026-12-23 releases are committed locally as they are finished and
+pushed only after testing is complete.
+
+## 0.6.1 (2026-12-23)
+
+```
+Separate NBT quota for what clients send
+
+0.6.1: close connections that never start logging in
+```
 
 ## 2026-12-22
 

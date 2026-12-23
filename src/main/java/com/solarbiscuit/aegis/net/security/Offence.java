@@ -9,6 +9,8 @@ public enum Offence {
     THROTTLE_RATE(false),
     /** Too many connections from one address that have not logged in. Not a ban reason. */
     THROTTLE_PENDING(false),
+    /** Still in the handshake or a server-list ping when security.handshakeTimeoutSeconds ran out. Not a ban reason. */
+    PRE_LOGIN_TIMEOUT(false),
     /** Refused because the address is serving a ban for an earlier offence. */
     BANNED(false),
     /** A frame length header that is not a valid VarInt (longer than 5 bytes, or negative). */
