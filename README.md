@@ -28,7 +28,7 @@ Items marked † are experimental. Each is benchmarked first, ships disabled, an
 ### Framing and compression
 
 - **Frame decoder.** Replaces `Varint21FrameDecoder`. Emits retained slices of the cumulation buffer instead of copying each frame. Consumes runs of zero-length frames ("nullping") in one pass. Rejects an oversized frame from its length prefix, before buffering the body.
-- **Length prepender.** Writes the length prefix as a separate buffer instead of copying the payload into a new one.
+- **Length prepender.** Packets are encoded with 6 bytes of room in front, and the length and size headers are written into that room, so a packet is neither copied nor split into two buffers. Buffers that may share memory with another one are left alone; they get the length as a separate buffer.
 - **Compression.** libdeflate where available, `java.util.zip` otherwise. Level is configurable (default 6).
 
   | Platform | Backend |
@@ -42,7 +42,7 @@ Items marked † are experimental. Each is benchmarked first, ships disabled, an
 
 ### Flushing and the server tick
 
-- **Flush consolidation.** While a level ticks chunks and entity trackers, and during a player's chunk load, flushes on remote connections are held and issued once per connection. Writes are still queued immediately and in order, so only the socket write is batched. A held flush is released early at 64 KiB pending. Writes made without a flush (some mods) are flushed on the next network tick.
+- **Flush consolidation.** While a level ticks chunks and entity trackers, and during a player's chunk load, flushes on remote connections are held and issued once per connection. Writes are still queued immediately and in order, so only the socket write is batched. The start and end of a hold are queued in line with the packets, so batching also works while a connection's Netty thread is behind, and a connection that was sent nothing is not woken. A held flush is released early at 64 KiB pending. Writes made without a flush (some mods) are flushed on the next network tick.
 - **Non-blocking disconnect.** `Connection.disconnect` no longer blocks the calling thread on `awaitUninterruptibly()` for remote server-side connections. Client and in-memory connections keep vanilla behaviour.
 - **Entity tracker pre-check.** Skips `ChunkMap.TrackedEntity#updatePlayer` calls that can only be no-ops: the player is not in `seenBy` and, horizontally, both the player and its camera entity are beyond `viewDistance * 16`. Results are identical to vanilla. Measuring from the camera keeps SecurityCraft cameras, Ars Nouveau scrying and Steam 'n' Rails conductor possession working.
 - **Chunk entity lookup.** On chunk send, collects the tracked entities for that chunk from the level's entity sections instead of iterating every tracked entity in the dimension. Vanilla's loop still builds the packets, and it gets the entities in the order its own full scan would have met them, so the packets and their order are vanilla's. Falls back to the full scan when called off the server thread, if another mod replaced the tracker map, or if the lookup fails.
@@ -56,6 +56,7 @@ Items marked † are experimental. Each is benchmarked first, ships disabled, an
   |---|---|---|
   | Clientbound | 128 MiB | All protocol states (Forge syncs registries during login) |
   | Serverbound | 16 MiB | PLAY only. HANDSHAKE, STATUS and LOGIN keep vanilla's 2 MiB frame / 8 MiB uncompressed |
+  | NBT in one packet | 64 MiB clientbound, 8 MiB serverbound | Vanilla: 2 MiB. The serverbound quota covers what is decoded on the Netty thread, modded packets included |
 
 - **Decompression.** Rejects a declared uncompressed length above what deflate can produce (compressed length x 1032) before allocating. Inflate output must equal the declared length. Streams with a preset dictionary (FDICT) are rejected.
 - **Timeouts.** Read timeout and login timeout default to 120 s. The read timeout applies from LOGIN onward on both sides. HANDSHAKE and STATUS keep vanilla's 30 s, so a dead server in the server list still times out as before. The keep-alive timeout defaults to 60 s, with keep-alives still sent every 15 s.
@@ -68,7 +69,8 @@ Items marked † are experimental. Each is benchmarked first, ships disabled, an
 
 All of this applies to real network connections only, never to singleplayer's in-memory connection.
 
-- **Connection throttle.** Per source address: a token bucket of 10 new connections, refilled at 10 per 3 s, and at most 8 concurrent connections that have not reached PLAY. A connection over either limit is closed on accept, before any decoding. Loopback and `security.trustedAddresses` (addresses or CIDR) are exempt. IPv6 is keyed on /64. The table is capped at 65,536 tracked addresses; beyond that new addresses pass unthrottled, which bounds memory during a flood.
+- **Connection throttle.** Per source address: a token bucket of 10 new connections, refilled at 10 per 3 s, and at most 8 concurrent connections that have not reached PLAY. A connection over either limit is closed on accept, before any decoding. Loopback and `security.trustedAddresses` (addresses or CIDR) are exempt. IPv6 is keyed on /64; once 64 of them are tracked in one /48, the rest of that /48 shares one entry, so a single /48 cannot fill the table. The table is capped at 65,536 entries; beyond that new addresses pass unthrottled, which bounds memory during a flood.
+- **Handshake timeout.** A connection that has not started logging in after 30 s (`security.handshakeTimeoutSeconds`) is closed. Vanilla's read timeout starts over with every byte, so a client sending one byte now and then could hold a socket forever. Works without the throttle, so also behind a proxy.
 - **Offence bans.** A source address is refused for 60 s (`security.offenceBanSeconds`) after any of: malformed frame length, frame over the limit, impossible compressed header or declared size (decompression bomb), preset-dictionary stream. Conforming clients do not send these.
 - **Log rate limiting.** One log line per address and reason per minute, with a repeat count.
 - **Block log** (`security.blockLog`, off by default). Writes `logs/aegis-security.log` from a background thread, at most one line per address and reason every 10 s, in a fixed format. Example fail2ban filter and jail are in [`docs/fail2ban/`](docs/fail2ban/); the same file works with CrowdSec. Firewall changes stay outside the game process.
@@ -107,13 +109,17 @@ Figures are from PipelineBench, the project's microbenchmark: 20,000 packets, mi
 | 0.3.0 | Connection throttle, offence bans, block log, fail2ban files |
 | 0.4.0 | Java 25 audit, libdeflate on Windows via FFM |
 | 0.5.x | Rename from Axial, rack + shield logo. 0.5.4: security log and trusted-address fixes, cipher install guards, concurrent libdeflate extraction, truncated-VarInt offence. 0.5.5: banner, icons and mod-list icon redrawn around the rack + shield mark; RatPack 2.9 re-vetted |
-| 0.6.0 (current) | Audit fixes: chunk entity packets in vanilla order, native context counters in `/aegis`, constant-time security log and throttle sweep under floods, RST for refused connections, leak and race fixes; tested on Java 17, 21 and 25 |
+| 0.6.x | 0.6.0: audit fixes: chunk entity packets in vanilla order, native context counters in `/aegis`, constant-time security log and throttle sweep under floods, RST for refused connections, leak and race fixes; tested on Java 17, 21 and 25. 0.6.1: handshake timeout, separate NBT quota for client packets |
+| 0.7.x | 0.7.0: flush batching that keeps working while a Netty thread is behind. 0.7.1: packet headers written in place, no copy |
+| 0.8.0 (current) | Throttle under large floods: one IPv6 /48 cannot fill the table, cleanup in small steps |
+| Next: aegis-deflate | A library of its own (separate repo) that replaces velocity-native: the same native compression on every platform, Windows on Java 17 and 21 included, and no more conflict with Krypton forks |
+| Next: aegis-netty | A library of its own (separate repo): the parts of the pipeline and connection hardening that do not depend on Minecraft |
 | Next: phase 0 | Instrumentation: per-packet-type byte and compression counters, outbound queue high-water, `/aegis stats` |
 | Next: phase 1 | Backpressure-aware chunk pacing (nearest first, 3×3 never deferred)†, slow-reader outbound guard |
 | Next: phase 2 | Compress repeated content once: broadcast and shared chunk packets, identical join payloads (recipes, tags, registries)† |
 | Next: phase 3 | Serverbound packet-rate limiter, with limits set from phase 0 data |
 | Next: phase 4 | Far-viewer entity update interval† (research) |
-| Next: H5, E1, R1† | IPv6 /48 aggregation for the throttle; compressor contexts shared per Netty thread (memory per connection → per thread, same bytes); vanilla-ordered spatial index for the entity tracker† (research) |
+| Next: E1, R1† | Compressor contexts shared per Netty thread (memory per connection → per thread, same bytes); vanilla-ordered spatial index for the entity tracker† (research) |
 
 Each release has a measure-first gate. An item that fails it is dropped and recorded in the changelog. No dates are committed.
 
@@ -121,7 +127,6 @@ Not planned:
 
 - **io_uring transport.** Minecraft 1.20.1 ships Netty 4.1.82, shared by every mod; the io_uring transport needs Netty 4.2. Research only.
 - **TCP_QUICKACK.** Linux clears it after the next ACK, so setting it once per socket has little effect.
-- **Replacing velocity-native's JNI.** JNI only produces a warning on Java 24+.
 
 ## Requirements
 
