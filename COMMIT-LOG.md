@@ -11,6 +11,15 @@ Separate NBT quota for what clients send
 0.6.1: close connections that never start logging in
 ```
 
+## 2026-12-23
+
+```
+Stop tracking three written docs
+
+- docs/security.md, docs/java.md, docs/networking-roadmap.md: local only
+- README: links to them removed
+```
+
 ## 2026-12-22
 
 ```

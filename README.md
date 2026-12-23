@@ -66,7 +66,7 @@ Items marked † are experimental. Each is benchmarked first, ships disabled, an
 
 ### Server security
 
-All of this applies to real network connections only, never to singleplayer's in-memory connection. Full reference: [`docs/security.md`](docs/security.md).
+All of this applies to real network connections only, never to singleplayer's in-memory connection.
 
 - **Connection throttle.** Per source address: a token bucket of 10 new connections, refilled at 10 per 3 s, and at most 8 concurrent connections that have not reached PLAY. A connection over either limit is closed on accept, before any decoding. Loopback and `security.trustedAddresses` (addresses or CIDR) are exempt. IPv6 is keyed on /64. The table is capped at 65,536 tracked addresses; beyond that new addresses pass unthrottled, which bounds memory during a flood.
 - **Offence bans.** A source address is refused for 60 s (`security.offenceBanSeconds`) after any of: malformed frame length, frame over the limit, impossible compressed header or declared size (decompression bomb), preset-dictionary stream. Conforming clients do not send these.
@@ -115,7 +115,7 @@ Figures are from PipelineBench, the project's microbenchmark: 20,000 packets, mi
 | Next: phase 4 | Far-viewer entity update interval† (research) |
 | Next: H5, E1, R1† | IPv6 /48 aggregation for the throttle; compressor contexts shared per Netty thread (memory per connection → per thread, same bytes); vanilla-ordered spatial index for the entity tracker† (research) |
 
-Details, gates and the proposals that were rejected (and why): [`docs/networking-roadmap.md`](docs/networking-roadmap.md). Each release has a measure-first gate. An item that fails it is dropped and recorded in the changelog. No dates are committed.
+Each release has a measure-first gate. An item that fails it is dropped and recorded in the changelog. No dates are committed.
 
 Not planned:
 
@@ -126,7 +126,7 @@ Not planned:
 ## Requirements
 
 - Minecraft 1.20.1, Forge 47.x
-- Java 17 or newer. Native compression on Windows needs Java 22+. Java 24+ prints a native-access warning; `--illegal-native-access=allow` suppresses it (see [`docs/java.md`](docs/java.md)).
+- Java 17 or newer. Native compression on Windows needs Java 22+. Java 24+ prints a native-access warning; `--illegal-native-access=allow` suppresses it.
 - Incompatible with Krypton forks that bundle velocity-native (Krypton Reforged, Krypton Reno): two modules export `com.velocitypowered.natives` and module resolution fails. Also incompatible with the old Axial and RatNetworking jars, which patch the same code. Forge stops at load with a message naming the conflicting mod.
 
 ## Installation
