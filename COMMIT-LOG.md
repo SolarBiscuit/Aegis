@@ -1,7 +1,13 @@
 # Commit log
 
 Commit messages per built version, newest first. Since 2026-12-23 releases are committed locally as they are finished and
-pushed only after testing is complete.
+pushed when they are tested.
+
+## 0.8.3 (2026-12-24)
+
+```
+0.8.3: never write packet headers into a mod's own array
+```
 
 ## 0.8.2 (2026-12-23)
 

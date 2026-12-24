@@ -112,7 +112,7 @@ Figures are from PipelineBench, the project's microbenchmark: 20,000 packets, mi
 | 0.5.x | Rename from Axial, rack + shield logo. 0.5.4: security log and trusted-address fixes, cipher install guards, concurrent libdeflate extraction, truncated-VarInt offence. 0.5.5: banner, icons and mod-list icon redrawn around the rack + shield mark; RatPack 2.9 re-vetted |
 | 0.6.x | 0.6.0: audit fixes: chunk entity packets in vanilla order, native context counters in `/aegis`, constant-time security log and throttle sweep under floods, RST for refused connections, leak and race fixes; tested on Java 17, 21 and 25. 0.6.1: handshake timeout, separate NBT quota for client packets |
 | 0.7.x | 0.7.0: flush batching that keeps working while a Netty thread is behind. 0.7.1: packet headers written in place, no copy |
-| 0.8.x | 0.8.0: throttle under large floods: one IPv6 /48 cannot fill the table, cleanup in small steps. 0.8.1: a quota for "unlimited" NBT from clients. 0.8.2 (current): slow-reader guard |
+| 0.8.x | 0.8.0: throttle under large floods: one IPv6 /48 cannot fill the table, cleanup in small steps. 0.8.1: a quota for "unlimited" NBT from clients. 0.8.2: slow-reader guard. 0.8.3 (current): packet headers are never written into a mod's own array |
 | Next: aegis-deflate | A library of its own (separate repo) that replaces velocity-native: the same native compression on every platform, Windows on Java 17 and 21 included, and no more conflict with Krypton forks |
 | Next: aegis-netty | A library of its own (separate repo): the parts of the pipeline and connection hardening that do not depend on Minecraft |
 | Next: phase 0 | Instrumentation: per-packet-type byte and compression counters, outbound queue high-water, `/aegis stats` |

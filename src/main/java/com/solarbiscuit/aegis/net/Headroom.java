@@ -26,11 +26,13 @@ public final class Headroom {
      * be reading them. A reference count of 1 is not enough for that. A pooled retainedDuplicate() or retainedSlice()
      * has a count of its own while it shares its parent's memory, so writing in front of it would corrupt the parent
      * (e.g. a mod that encodes a packet once and sends duplicates to many players). Those have an unwrap() parent;
-     * buffers that own their memory have none. Composite buffers may be built from shared parts.
+     * buffers that own their memory have none. Composite buffers may be built from shared parts. A buffer wrapped around
+     * a mod's own array or ByteBuffer has neither; it cannot grow, though, while the buffers packets are encoded into
+     * come from an allocator without a maximum size (0.8.3).
      */
     public static boolean usable(ByteBuf buf, int n) {
-        return buf.readerIndex() >= n && buf.unwrap() == null && buf.refCnt() == 1 && !buf.isReadOnly()
-                && !(buf instanceof CompositeByteBuf);
+        return buf.readerIndex() >= n && buf.unwrap() == null && buf.refCnt() == 1
+                && buf.maxCapacity() == Integer.MAX_VALUE && !buf.isReadOnly() && !(buf instanceof CompositeByteBuf);
     }
 
     /** Puts {@code value} as a VarInt in front of the packet. Only after {@link #usable} said yes for its size. */

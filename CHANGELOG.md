@@ -1,5 +1,13 @@
 ## Before each jar rebuild: bump mod_version in gradle.properties (+0.0.1 per change, +0.1.0 when a change adds/removes 500+ lines, +1.0.0 only on request) and prepend an entry here.
 
+Aegis 1.20.1-0.8.3
+2026-12-24
+
+Packet headers are no longer written into memory that belongs to a mod (architecture A14).
+- Since 0.7.1, Aegis writes a packet's size and length headers into spare bytes in front of the packet, if nothing else can see that memory. The check missed one case: a buffer that a mod wrapped around its own array or ByteBuffer and then moved forward. Aegis overwrote up to 6 bytes in front of the packet, in the mod's array. The packet itself was sent correctly.
+- Only a mod that sends such a buffer itself could be affected; packets from vanilla and Forge are written into buffers of their own. Found while writing aegis-netty, not in a game.
+- Such buffers now get their headers in a small buffer in front, as before 0.7.1. Nothing changes for other packets. Test: wrappedArraysAreNeverWrittenTo (failed before the fix).
+
 Aegis 1.20.1-0.8.2
 2026-12-23
 

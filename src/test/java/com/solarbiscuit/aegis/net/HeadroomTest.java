@@ -143,6 +143,25 @@ class HeadroomTest {
         assertFalse(ch.finish());
     }
 
+    /** A14: a mod sends a buffer around its own array or ByteBuffer and has moved the reader index forward. */
+    @Test
+    void wrappedArraysAreNeverWrittenTo() {
+        byte[] array = bytes(100);
+        java.nio.ByteBuffer direct = java.nio.ByteBuffer.allocateDirect(100).put(0, array);
+        EmbeddedChannel ch = aegis(256);
+        for (ByteBuf buf : new ByteBuf[] {Unpooled.wrappedBuffer(array), Unpooled.wrappedBuffer(direct)}) {
+            buf.skipBytes(10);
+            assertFalse(Headroom.usable(buf, 1), buf.toString());
+            ch.writeOutbound(buf);
+            byte[] wire = wire2(ch);
+            assertEquals(92, wire.length, "length, 0, packet");
+            assertArrayEquals(java.util.Arrays.copyOfRange(bytes(100), 10, 100), java.util.Arrays.copyOfRange(wire, 2, 92));
+        }
+        assertArrayEquals(bytes(100), array, "the mod's array is untouched");
+        assertEquals(java.nio.ByteBuffer.wrap(array), direct, "and its ByteBuffer");
+        assertFalse(ch.finish());
+    }
+
     /** Like {@link #wire}, for buffers that others still hold. */
     private static byte[] wire2(EmbeddedChannel ch) {
         ByteBuf all = Unpooled.buffer();
