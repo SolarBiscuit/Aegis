@@ -1,5 +1,15 @@
 ## Before each jar rebuild: bump mod_version in gradle.properties (+0.0.1 per change, +0.1.0 when a change adds/removes 500+ lines, +1.0.0 only on request) and prepend an entry here.
 
+Aegis 1.20.1-0.8.2
+2026-12-23
+
+Slow-reader guard (architecture A12): a client that stops taking data can no longer fill the server's memory.
+- Netty keeps everything a client has not taken yet, without a limit, and vanilla never looks at how much that is. Until the keep-alive gave up (60 to 75 s with the default settings), every chunk and entity packet for such a client piled up.
+- A connection with more than 64 MiB waiting is now checked once a second. It is closed when not a single byte has left for 30 s, or when more than 256 MiB is waiting. A slow client that keeps reading stays connected below 256 MiB; above that it is closed too.
+- Never a ban, because a slow line is not an attack. Always one line in the console with the reason. Works with the throttle off and behind a proxy. Not for singleplayer.
+- New settings: security.slowReaderGuard (on), slowReaderSoftCapBytes, slowReaderHardCapBytes, slowReaderStallSeconds. The hard cap is raised by itself if limits.clientboundMaxPacketSize needs more room. New reason in the block log: SLOW_READER; the fail2ban filter leaves it out.
+- For a connection that keeps up, the cost is one look at a counter per tick.
+
 Aegis 1.20.1-0.8.1
 2026-12-23
 

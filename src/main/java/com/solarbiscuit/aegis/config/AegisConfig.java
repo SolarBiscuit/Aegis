@@ -73,6 +73,10 @@ public final class AegisConfig {
     public static int maxPendingPerAddress;
     public static int offenceBanSeconds;
     public static int handshakeTimeoutSeconds;
+    public static boolean slowReaderGuard;
+    public static long slowReaderSoftCap;
+    public static long slowReaderHardCap;
+    public static int slowReaderStallSeconds;
     public static String trustedAddresses;
     public static boolean blockLog;
 
@@ -178,6 +182,14 @@ public final class AegisConfig {
                 "Refuse every connection from an address for this long after it sent something no real client sends (a malformed or oversized frame, a decompression bomb, a preset-dictionary zlib stream). 0 = never ban.");
         handshakeTimeoutSeconds = integer(props, "security.handshakeTimeoutSeconds", 30, 0, 3600,
                 "Close a connection that has not started logging in this many seconds after it opened (server-list pings take well under a second). Vanilla's 30 s read timeout starts over with every byte, so a client sending one byte now and then could stay connected forever. Works with the throttle off too. 0 = off.");
+        slowReaderGuard = bool(props, "security.slowReaderGuard", true,
+                "Close a connection whose client stopped taking what the server sends. Vanilla keeps all of it in memory until the keep-alive times out. Never bans. Works with the throttle off and behind a proxy.");
+        slowReaderSoftCap = longValue(props, "security.slowReaderSoftCapBytes", 64L * MIB, 4L * MIB, 1L << 40,
+                "Unsent bytes a connection may have waiting before it is watched. Above this it is closed when not a single byte has left for slowReaderStallSeconds; a slow client that keeps reading stays.");
+        slowReaderHardCap = longValue(props, "security.slowReaderHardCapBytes", 256L * MIB, 8L * MIB, 1L << 40,
+                "Unsent bytes at which a connection is closed even if the client is still reading. Raised automatically so that the largest allowed packet (limits.clientboundMaxPacketSize) fits on top of the soft cap.");
+        slowReaderStallSeconds = integer(props, "security.slowReaderStallSeconds", 30, 5, 3600,
+                "Seconds without any progress before a watched connection is closed.");
         trustedAddresses = string(props, "security.trustedAddresses", "",
                 "Comma-separated addresses or CIDR blocks that are never limited or banned, e.g. 203.0.113.7, 10.0.0.0/8, 2001:db8::/32. Add your proxy or load balancer here if every player comes from its address.");
         blockLog = bool(props, "security.blockLog", false,

@@ -29,10 +29,11 @@ public class ChunkEntityLookupGameTest {
     @GameTest(template = "empty")
     public static void entitiesComeInVanillaOrder(GameTestHelper helper) throws ReflectiveOperationException {
         ServerLevel level = helper.getLevel();
-        // Many entities in the test's chunk, so their order inside the full map is not trivially the same.
+        // Many entities in the test's chunk, so their order inside the full map is not trivially the same. All in one block:
+        // where the test stands depends on how many tests there are, and a wider group can end up across a chunk border.
         List<Entity> spawned = new ArrayList<>();
         for (int i = 0; i < 60; i++) {
-            spawned.add(helper.spawn(EntityType.ARMOR_STAND, new Vec3(0.5 + (i % 3), 1, 0.5 + (i / 3 % 3))));
+            spawned.add(helper.spawn(EntityType.ARMOR_STAND, new Vec3(0.5, 1, 0.5)));
         }
         helper.runAfterDelay(2, () -> {
             try {

@@ -56,7 +56,7 @@ Items marked † are experimental. Each is benchmarked first, ships disabled, an
   |---|---|---|
   | Clientbound | 128 MiB | All protocol states (Forge syncs registries during login) |
   | Serverbound | 16 MiB | PLAY only. HANDSHAKE, STATUS and LOGIN keep vanilla's 2 MiB frame / 8 MiB uncompressed |
-  | NBT in one packet | 64 MiB clientbound, 8 MiB serverbound | Vanilla: 2 MiB. The serverbound quota covers what is decoded on the Netty thread, modded packets included |
+  | NBT in one packet | 64 MiB clientbound, 8 MiB serverbound | Vanilla: 2 MiB. The serverbound quota covers what is decoded on the Netty thread, modded packets and "unlimited" NBT reads included |
 
 - **Decompression.** Rejects a declared uncompressed length above what deflate can produce (compressed length x 1032) before allocating. Inflate output must equal the declared length. Streams with a preset dictionary (FDICT) are rejected.
 - **Timeouts.** Read timeout and login timeout default to 120 s. The read timeout applies from LOGIN onward on both sides. HANDSHAKE and STATUS keep vanilla's 30 s, so a dead server in the server list still times out as before. The keep-alive timeout defaults to 60 s, with keep-alives still sent every 15 s.
@@ -71,6 +71,7 @@ All of this applies to real network connections only, never to singleplayer's in
 
 - **Connection throttle.** Per source address: a token bucket of 10 new connections, refilled at 10 per 3 s, and at most 8 concurrent connections that have not reached PLAY. A connection over either limit is closed on accept, before any decoding. Loopback and `security.trustedAddresses` (addresses or CIDR) are exempt. IPv6 is keyed on /64; once 64 of them are tracked in one /48, the rest of that /48 shares one entry, so a single /48 cannot fill the table. The table is capped at 65,536 entries; beyond that new addresses pass unthrottled, which bounds memory during a flood.
 - **Handshake timeout.** A connection that has not started logging in after 30 s (`security.handshakeTimeoutSeconds`) is closed. Vanilla's read timeout starts over with every byte, so a client sending one byte now and then could hold a socket forever. Works without the throttle, so also behind a proxy.
+- **Slow-reader guard.** Unsent data has no limit in vanilla. A connection with more than 64 MiB waiting is closed when not a single byte has left for 30 s, or at 256 MiB even if the client still reads (`security.slowReader*`). Never a ban. Works without the throttle.
 - **Offence bans.** A source address is refused for 60 s (`security.offenceBanSeconds`) after any of: malformed frame length, frame over the limit, impossible compressed header or declared size (decompression bomb), preset-dictionary stream. Conforming clients do not send these.
 - **Log rate limiting.** One log line per address and reason per minute, with a repeat count.
 - **Block log** (`security.blockLog`, off by default). Writes `logs/aegis-security.log` from a background thread, at most one line per address and reason every 10 s, in a fixed format. Example fail2ban filter and jail are in [`docs/fail2ban/`](docs/fail2ban/); the same file works with CrowdSec. Firewall changes stay outside the game process.
@@ -111,11 +112,11 @@ Figures are from PipelineBench, the project's microbenchmark: 20,000 packets, mi
 | 0.5.x | Rename from Axial, rack + shield logo. 0.5.4: security log and trusted-address fixes, cipher install guards, concurrent libdeflate extraction, truncated-VarInt offence. 0.5.5: banner, icons and mod-list icon redrawn around the rack + shield mark; RatPack 2.9 re-vetted |
 | 0.6.x | 0.6.0: audit fixes: chunk entity packets in vanilla order, native context counters in `/aegis`, constant-time security log and throttle sweep under floods, RST for refused connections, leak and race fixes; tested on Java 17, 21 and 25. 0.6.1: handshake timeout, separate NBT quota for client packets |
 | 0.7.x | 0.7.0: flush batching that keeps working while a Netty thread is behind. 0.7.1: packet headers written in place, no copy |
-| 0.8.0 (current) | Throttle under large floods: one IPv6 /48 cannot fill the table, cleanup in small steps |
+| 0.8.x | 0.8.0: throttle under large floods: one IPv6 /48 cannot fill the table, cleanup in small steps. 0.8.1: a quota for "unlimited" NBT from clients. 0.8.2 (current): slow-reader guard |
 | Next: aegis-deflate | A library of its own (separate repo) that replaces velocity-native: the same native compression on every platform, Windows on Java 17 and 21 included, and no more conflict with Krypton forks |
 | Next: aegis-netty | A library of its own (separate repo): the parts of the pipeline and connection hardening that do not depend on Minecraft |
 | Next: phase 0 | Instrumentation: per-packet-type byte and compression counters, outbound queue high-water, `/aegis stats` |
-| Next: phase 1 | Backpressure-aware chunk pacing (nearest first, 3×3 never deferred)†, slow-reader outbound guard |
+| Next: phase 1 | Backpressure-aware chunk pacing (nearest first, 3×3 never deferred)† |
 | Next: phase 2 | Compress repeated content once: broadcast and shared chunk packets, identical join payloads (recipes, tags, registries)† |
 | Next: phase 3 | Serverbound packet-rate limiter, with limits set from phase 0 data |
 | Next: phase 4 | Far-viewer entity update interval† (research) |

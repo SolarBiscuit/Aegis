@@ -11,6 +11,8 @@ public enum Offence {
     THROTTLE_PENDING(false),
     /** Still in the handshake or a server-list ping when security.handshakeTimeoutSeconds ran out. Not a ban reason. */
     PRE_LOGIN_TIMEOUT(false),
+    /** Stopped taking what the server sends, with a lot of it waiting; see SlowReaderGuard. Not a ban reason: slow lines. */
+    SLOW_READER(false),
     /** Refused because the address is serving a ban for an earlier offence. */
     BANNED(false),
     /** A frame length header that is not a valid VarInt (longer than 5 bytes, or negative). */

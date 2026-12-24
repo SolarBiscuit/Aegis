@@ -177,6 +177,20 @@ public final class Security {
     }
 
     /**
+     * The slow-reader guard is about to close a connection. Always leaves a line in the console, also where offences are
+     * not logged (loopback, trusted addresses, throttle off): the player would otherwise vanish without a reason.
+     */
+    static void slowReader(Channel channel, String detail) {
+        State s = state();
+        InetAddress address = address(channel);
+        if (address == null || ConnectionThrottle.isExempt(address, s.trusted())) {
+            LOGGER.warn("Connection from {} closed: {} - {}", channel.remoteAddress(), Offence.SLOW_READER, detail);
+        } else {
+            s.log().record(address, Offence.SLOW_READER, detail);
+        }
+    }
+
+    /**
      * The decoder of a server connection rejected what the client sent. Logs it and, for offences no real client
      * commits, bans the address for security.offenceBanSeconds. The caller still throws, which closes the connection.
      */

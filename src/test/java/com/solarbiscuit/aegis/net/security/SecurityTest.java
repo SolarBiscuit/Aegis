@@ -149,7 +149,8 @@ class SecurityTest {
     @Test
     void malformedNumericAddressesAreRejectedWithoutDns() {
         // "10.1" used to be expanded to 10.0.0.1 by InetAddress, and "999.1.1.1" went to a DNS lookup (~100 ms on
-        // Windows) before failing.
+        // Windows) before failing. The first call loads classes, which on a busy machine can take longer than the limit.
+        assertThrows(IllegalArgumentException.class, () -> Cidr.parse("10.0.0.0/x"));
         assertTimeoutPreemptively(Duration.ofMillis(50), () -> {
             for (String s : new String[] {"999.1.1.1", "10.1", "10.0.0.256", "1.2.3.4.5", "2001:db8::g", "10.0.0.0/8/8"}) {
                 assertThrows(IllegalArgumentException.class, () -> Cidr.parse(s), s);

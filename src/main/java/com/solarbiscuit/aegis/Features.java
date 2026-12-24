@@ -27,6 +27,8 @@ public final class Features {
     public static final boolean CONNECTION_THROTTLE;
     /** Independent of the throttle, so it still works behind a proxy. */
     public static final boolean HANDSHAKE_TIMEOUT;
+    /** Independent of the throttle, like the handshake timeout. */
+    public static final boolean SLOW_READER_GUARD;
     public static final boolean BLOCK_LOG;
     /** Whether offences are looked at at all (console log, bans, block log). */
     public static final boolean SECURITY_LOG_ANY;
@@ -55,6 +57,7 @@ public final class Features {
         LOGIN_COMPRESSION_ORDER = AegisConfig.loginCompressionOrder;
         CONNECTION_THROTTLE = AegisConfig.connectionThrottle && !ModCompat.PROXY_FORWARDING;
         HANDSHAKE_TIMEOUT = AegisConfig.handshakeTimeoutSeconds > 0;
+        SLOW_READER_GUARD = AegisConfig.slowReaderGuard;
         BLOCK_LOG = AegisConfig.blockLog && !ModCompat.PROXY_FORWARDING;
         SECURITY_LOG_ANY = CONNECTION_THROTTLE || BLOCK_LOG;
     }
@@ -86,6 +89,7 @@ public final class Features {
         flag(sb, "loginCompressionOrder", Features.LOGIN_COMPRESSION_ORDER);
         flag(sb, "connectionThrottle", Features.CONNECTION_THROTTLE);
         flag(sb, "handshakeTimeout", Features.HANDSHAKE_TIMEOUT);
+        flag(sb, "slowReaderGuard", Features.SLOW_READER_GUARD);
         flag(sb, "blockLog", Features.BLOCK_LOG);
         return sb.toString();
     }
