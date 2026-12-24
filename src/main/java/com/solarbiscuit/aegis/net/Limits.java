@@ -4,6 +4,7 @@ import com.solarbiscuit.aegis.Features;
 import com.solarbiscuit.aegis.config.AegisConfig;
 
 import io.netty.channel.Channel;
+import net.minecraft.nbt.NbtAccounter;
 import net.minecraft.network.Connection;
 import net.minecraft.network.ConnectionProtocol;
 import net.minecraft.network.protocol.PacketFlow;
@@ -22,6 +23,8 @@ import net.minecraft.network.protocol.PacketFlow;
 public final class Limits {
     /** Vanilla frame length limit: a 3 byte VarInt. */
     public static final int VANILLA_MAX_FRAME = (1 << 21) - 1;
+    /** Vanilla's quota in FriendlyByteBuf.readNbt(). */
+    private static final long VANILLA_NBT_QUOTA = 2097152L;
     /** Vanilla CompressionDecoder.MAXIMUM_UNCOMPRESSED_LENGTH. */
     public static final int VANILLA_MAX_UNCOMPRESSED = 8 * 1024 * 1024;
     /**
@@ -93,6 +96,17 @@ public final class Limits {
             quota = Math.min(quota, AegisConfig.serverboundNbtQuota);
         }
         return Math.max(vanilla, quota);
+    }
+
+    /**
+     * "Unlimited" NBT gets the client quota when a client sent it. Vanilla needs no quota there because a client's
+     * payload ends at 32767 bytes; these limits raise that to megabytes, and each byte can become a 52-byte object. The
+     * quota (at least 2 MiB) stays above the 1.7 MB a vanilla-sized payload can count for. A quota that a mod chose
+     * itself is left alone.
+     */
+    public static NbtAccounter clientNbtAccounter(NbtAccounter accounter) {
+        return accounter == NbtAccounter.UNLIMITED && InboundScope.readingFromClient()
+                ? new NbtAccounter(nbtQuota(VANILLA_NBT_QUOTA)) : accounter;
     }
 
     private static boolean isPlay(Channel channel) {

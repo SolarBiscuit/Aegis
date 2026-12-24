@@ -3,6 +3,12 @@
 Commit messages per built version, newest first. Since 2026-12-23 releases are committed locally as they are finished and
 pushed only after testing is complete.
 
+## 0.8.1 (2026-12-23)
+
+```
+0.8.1: a quota for unlimited NBT that clients send
+```
+
 ## 0.8.0 (2026-12-23)
 
 ```

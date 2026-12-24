@@ -1,5 +1,12 @@
 ## Before each jar rebuild: bump mod_version in gradle.properties (+0.0.1 per change, +0.1.0 when a change adds/removes 500+ lines, +1.0.0 only on request) and prepend an entry here.
 
+Aegis 1.20.1-0.8.1
+2026-12-23
+
+A client could still send NBT without any size limit (architecture A13).
+- Vanilla has two ways to read NBT from a packet. The normal one has a quota, which 0.6.1 set to 8 MiB for clients. The other (readAnySizeNbt, readWithCodec) has none. That is harmless in vanilla, where a mod packet from a client ends at 32,767 bytes, but Aegis raises that limit to 16 MiB. One such packet of empty tags counts for 52 times its size by vanilla's own measure, if an installed mod reads it that way. NBT from a client now always gets limits.serverboundNbtQuota. What servers send to clients is unchanged, and so is a quota that a mod chose itself. A payload of vanilla's size can never reach the quota. Test: unlimitedNbtFromAClientHasAQuotaToo (1 MiB of them from a client was accepted before).
+- New test for packet lengths as Velocity writes them (always three bytes, padded). Aegis has always accepted them; the test keeps it that way, because refusing them would ban everyone behind the proxy.
+
 Aegis 1.20.1-0.8.0
 2026-12-23
 

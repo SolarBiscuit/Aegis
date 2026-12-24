@@ -1,6 +1,7 @@
 package com.solarbiscuit.aegis.gametest;
 
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 
 import com.solarbiscuit.aegis.Aegis;
 import com.solarbiscuit.aegis.net.AegisFrameDecoder;
@@ -13,6 +14,8 @@ import io.netty.channel.embedded.EmbeddedChannel;
 import net.minecraft.gametest.framework.GameTest;
 import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.ListTag;
+import net.minecraft.nbt.NbtAccounter;
 import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.network.protocol.PacketFlow;
 import net.minecraftforge.gametest.GameTestHolder;
@@ -46,14 +49,53 @@ public class NbtQuotaGameTest {
         helper.succeed();
     }
 
+    /**
+     * 0.8.1: readAnySizeNbt has no quota in vanilla, where a client's payload ends at 32767 bytes. Aegis raises that to
+     * megabytes, so what a client sends needs the quota here too.
+     */
+    @GameTest(template = "empty")
+    public static void unlimitedNbtFromAClientHasAQuotaToo(GameTestHelper helper) {
+        // 1 MiB on the wire, but every empty compound counts 52 bytes: about 52 MiB.
+        CompoundTag many = emptyCompounds(1 << 20);
+        String fromClient = read(PacketFlow.SERVERBOUND, many, FriendlyByteBuf::readAnySizeNbt);
+        String direct = read(PacketFlow.SERVERBOUND, many, buf -> buf.readNbt(NbtAccounter.UNLIMITED));
+        String fromServer = read(PacketFlow.CLIENTBOUND, many, FriendlyByteBuf::readAnySizeNbt);
+        String ownQuota = read(PacketFlow.SERVERBOUND, many, buf -> buf.readNbt(new NbtAccounter(1L << 30)));
+        // The most a vanilla-sized payload can count for is accepted, so nothing that works without Aegis breaks.
+        String vanillaSized = read(PacketFlow.SERVERBOUND, emptyCompounds(32_700), FriendlyByteBuf::readAnySizeNbt);
+
+        if (!fromClient.contains("too big") || !direct.contains("too big")) {
+            helper.fail("unlimited NBT from a client: " + fromClient + "; read directly: " + direct);
+        }
+        if (!fromServer.equals("read") || !vanillaSized.equals("read") || !ownQuota.equals("read")) {
+            helper.fail("from a server: " + fromServer + "; vanilla-sized from a client: " + vanillaSized
+                    + "; with a quota the mod chose: " + ownQuota);
+        }
+        helper.succeed();
+    }
+
+    private static CompoundTag emptyCompounds(int count) {
+        ListTag list = new ListTag();
+        for (int i = 0; i < count; i++) {
+            list.add(new CompoundTag());
+        }
+        CompoundTag tag = new CompoundTag();
+        tag.put("l", list);
+        return tag;
+    }
+
     private static String read(PacketFlow receiving, CompoundTag tag) {
+        return read(receiving, tag, FriendlyByteBuf::readNbt);
+    }
+
+    private static String read(PacketFlow receiving, CompoundTag tag, Consumer<FriendlyByteBuf> reader) {
         AtomicReference<String> result = new AtomicReference<>("nothing arrived");
         EmbeddedChannel ch = new EmbeddedChannel(new AegisFrameDecoder(receiving), new ChannelInboundHandlerAdapter() {
             @Override
             public void channelRead(ChannelHandlerContext ctx, Object msg) {
                 ByteBuf buf = (ByteBuf) msg;
                 try {
-                    new FriendlyByteBuf(buf).readNbt();
+                    reader.accept(new FriendlyByteBuf(buf));
                     result.set("read");
                 } catch (RuntimeException e) {
                     result.set(e.toString());

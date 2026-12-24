@@ -95,6 +95,27 @@ class PipelineTest {
         assertFalse(in.finish());
     }
 
+    /**
+     * Velocity reserves three bytes for the length of every compressed packet and fills them all (encode21BitVarInt), so
+     * 5 arrives as 85 80 00. Vanilla accepts that. Treating it as malformed would ban everyone behind the proxy.
+     */
+    @Test
+    void paddedLengthsFromVelocityAreAccepted() {
+        for (int size : new int[] {1, 5, 127, 128, 300, 16_383, 16_384, 70_000}) {
+            byte[] body = randomBytes(size);
+            ByteBuf wire = Unpooled.buffer();
+            wire.writeMedium((size & 0x7F | 0x80) << 16 | ((size >>> 7) & 0x7F | 0x80) << 8 | (size >>> 14));
+            wire.writeBytes(body);
+            EmbeddedChannel in = new EmbeddedChannel(new AegisFrameDecoder(PacketFlow.SERVERBOUND));
+            in.writeInbound(wire);
+            ByteBuf frame = in.readInbound();
+            assertArrayEquals(body, ByteBufUtil.getBytes(frame), size + " bytes");
+            frame.release();
+            assertTrue(in.isOpen());
+            assertFalse(in.finish());
+        }
+    }
+
     @Test
     void largeFrameNeedsFourByteHeaderAndIsAcceptedClientbound() {
         byte[] big = randomBytes(3 * 1024 * 1024); // > 2^21 - 1: does not fit a vanilla 3 byte length
