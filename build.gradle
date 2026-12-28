@@ -14,10 +14,6 @@ base {
 
 java.toolchain.languageVersion = JavaLanguageVersion.of(17)
 
-// Native compression (libdeflate) and encryption (OpenSSL) for Linux/macOS, with Java fallbacks. GPL-3.0.
-// Bundled through Jar-in-Jar (not shaded/relocated: the JNI symbols are bound to the original package names).
-def velocityNativeVersion = '3.4.0'
-
 jarJar.enable()
 
 sourceSets {
@@ -86,26 +82,18 @@ mixin {
 
 repositories {
     mavenCentral()
-    maven {
-        name = 'PaperMC'
-        url = 'https://repo.papermc.io/repository/maven-public/'
-        content { includeGroup 'com.velocitypowered' }
-    }
 }
 
 dependencies {
     minecraft "net.minecraftforge:forge:${minecraft_version}-${forge_version}"
     annotationProcessor 'org.spongepowered:mixin:0.8.5:processor'
 
-    // Not transitive: velocity-native 3.4.0 asks for Netty 4.2.7 and Guava, and Gradle would upgrade Minecraft's Netty
-    // 4.1.82 to 4.2.7 for compiling, tests and the dev runs. In the game both come from Minecraft (Netty 4.1.82,
-    // Guava 31.1), so dev and tests must use those too.
-    implementation("com.velocitypowered:velocity-native:${velocityNativeVersion}") { transitive = false }
-    minecraftLibrary("com.velocitypowered:velocity-native:${velocityNativeVersion}") { transitive = false }
-    jarJar("com.velocitypowered:velocity-native:[${velocityNativeVersion},4.0)") {
-        transitive = false
-        jarJar.pin(it, velocityNativeVersion)
-    }
+    // The included build, see settings.gradle; bundled through Jar-in-Jar. Not shaded or relocated: JNI finds its functions by
+    // package name. The range starts at 0.1.0 because Maven sorts 0.1.0-dev.N after it.
+    def aegisDeflate = 'io.github.solarbiscuit:aegis-deflate:[0.1.0,0.2.0)'
+    implementation aegisDeflate
+    minecraftLibrary aegisDeflate
+    jarJar aegisDeflate
 
     testImplementation platform('org.junit:junit-bom:5.10.2')
     testImplementation 'org.junit.jupiter:junit-jupiter'
@@ -150,7 +138,7 @@ tasks.named('jar', Jar).configure {
     finalizedBy 'reobfJar'
 }
 
-// The release jar: the mod plus velocity-native nested via Jar-in-Jar.
+// The release jar: the mod plus aegis-deflate nested via Jar-in-Jar.
 tasks.named('jarJar').configure {
     archiveClassifier = ''
     from('.') { include 'LICENSE', 'NOTICE', 'licenses/**' }
@@ -164,7 +152,7 @@ reobf {
 
 tasks.named('build').configure { dependsOn 'jarJar' }
 
-// `-PdevJava=25` runs the dev client/server on another installed JDK (the FFM libdeflate backend needs Java 22+).
+// `-PdevJava=25` runs the dev client/server on another installed JDK.
 if (project.hasProperty('devJava')) {
     tasks.matching { it.name == 'runServer' || it.name == 'runClient' }.configureEach {
         javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(project.property('devJava') as int) }
@@ -180,7 +168,7 @@ tasks.named('test', Test).configure {
     workingDir = testRun
     doFirst { testRun.mkdirs() }
     systemProperty 'io.netty.leakDetection.level', System.getProperty('aegis.bench') ? 'disabled' : 'paranoid'
-    // `-PtestJava=25` runs the tests on another installed JDK (the FFM libdeflate backend needs Java 22+);
+    // `-PtestJava=25` runs the tests on another installed JDK;
     // `-PtestJvmArgs="--illegal-native-access=deny"` adds JVM flags, e.g. to check the fallback to Java.
     if (project.hasProperty('testJava')) {
         javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(project.property('testJava') as int) }

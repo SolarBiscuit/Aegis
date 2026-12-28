@@ -33,11 +33,10 @@ Items marked † are experimental. Each is benchmarked first, ships disabled, an
 
   | Platform | Backend |
   |---|---|
-  | Linux x86_64 / aarch64, macOS arm64 | libdeflate via velocity-native (JNI) |
-  | Windows x64, Java 22+ | libdeflate 1.26 via the FFM API |
+  | Linux (glibc and musl), Windows and macOS, on x86-64 and ARM64, Java 17+ | libdeflate 1.27 via [aegis-deflate](https://github.com/SolarBiscuit/aegis-deflate) |
   | Other | `java.util.zip` |
 
-  A native load failure falls back to `java.util.zip` and logs once. `pipeline.natives=false` disables native code.
+  If the native library cannot be loaded, `java.util.zip` takes over, and the log and `/aegis` say why. `pipeline.natives=false` disables native code.
 - **VarInt size** from a lookup table. Per-packet allocation in the frame decoder and the compression handlers is 83-96 % lower than vanilla.
 
 ### Flushing and the server tick
@@ -62,7 +61,7 @@ Items marked † are experimental. Each is benchmarked first, ships disabled, an
 - **Timeouts.** Read timeout and login timeout default to 120 s. The read timeout applies from LOGIN onward on both sides. HANDSHAKE and STATUS keep vanilla's 30 s, so a dead server in the server list still times out as before. The keep-alive timeout defaults to 60 s, with keep-alives still sent every 15 s.
 - **Login compression ordering.** Vanilla enables compression only after the socket accepts the Set Compression packet, but writes Login Success immediately. On a busy socket Login Success could go out uncompressed, and the client disconnected with "Badly compressed packet". Compression is now enabled immediately after Set Compression is written.
 - **Compressor lifetime.** Fixes a leaked native compressor when the connection closes during compression setup, and frees the native memory of replaced deflaters immediately.
-- **FDICT hang.** Velocity's Java inflate loop makes no progress on a stream with a preset dictionary and spins the Netty I/O thread at 100 % CPU, stalling every connection on that thread. Such packets are rejected before inflating.
+- **Offences.** A client is only blamed for damaged data. An error on the server's side while decompressing, such as no memory left, closes the connection without a ban.
 - **Buffer ownership.** Login queries and custom payloads are copied to heap buffers so the originals are released.
 
 ### Server security
@@ -79,7 +78,7 @@ All of this applies to real network connections only, never to singleplayer's in
 
 ### Compatibility
 
-- Modules that overlap with Packet Fixer, Connectivity, VMP or Immersive Portals disable themselves when those mods are present. `/aegis` (op) lists active modules, native backends, live native compressor and cipher contexts (these should fall back once players disconnect), limits and notes.
+- Modules that overlap with Krypton Reforged / Reno, Packet Fixer, Connectivity, VMP or Immersive Portals disable themselves when those mods are present. `/aegis` (op) lists active modules, the compression backend, live compressors (these should fall back once players disconnect), limits and notes.
 - Tested on the All the Mods 9, Better MC 4 and Valhelsia 6 server packs and the RatPack 2.9 server, on Java 17 and 25.
 
 ## Performance
@@ -94,7 +93,7 @@ Figures are from PipelineBench, the project's microbenchmark: 20,000 packets, mi
 
 | Area | Result |
 |---|---|
-| Compression | libdeflate vs vanilla, Windows / Java 25 (FFM): encoder 4.96x, decoder 2.09x. Linux / velocity-native (JNI): 4.4x and 1.9x. Output is 0.4 % smaller than `java.util.zip` at level 6 |
+| Compression | libdeflate vs vanilla, Linux, Java 17 and 25: encoder 4.9x, decoder 2.0x. Windows, Java 25, measured before 0.9.0: 4.96x and 2.09x. Output is 0.4 % smaller than `java.util.zip` at level 6 |
 | Framing | Frame decoder 4.2x (Java 25) and 1.7x (Java 17). Length prepender 1.8-2x (Windows, Java 17). VarInt size about 10x |
 | Flushing | One flush per connection per tick instead of one per packet. Cost: one volatile read per connection per tick |
 | Overhead | `VarInts.write` is about 1 ns per packet slower than vanilla's; it is used only for Aegis's own length prefix |
@@ -112,8 +111,8 @@ Figures are from PipelineBench, the project's microbenchmark: 20,000 packets, mi
 | 0.5.x | Rename from Axial, rack + shield logo. 0.5.4: security log and trusted-address fixes, cipher install guards, concurrent libdeflate extraction, truncated-VarInt offence. 0.5.5: banner, icons and mod-list icon redrawn around the rack + shield mark; RatPack 2.9 re-vetted |
 | 0.6.x | 0.6.0: audit fixes: chunk entity packets in vanilla order, native context counters in `/aegis`, constant-time security log and throttle sweep under floods, RST for refused connections, leak and race fixes; tested on Java 17, 21 and 25. 0.6.1: handshake timeout, separate NBT quota for client packets |
 | 0.7.x | 0.7.0: flush batching that keeps working while a Netty thread is behind. 0.7.1: packet headers written in place, no copy |
-| 0.8.x | 0.8.0: throttle under large floods: one IPv6 /48 cannot fill the table, cleanup in small steps. 0.8.1: a quota for "unlimited" NBT from clients. 0.8.2: slow-reader guard. 0.8.3: packet headers are never written into a mod's own array. 0.8.4 (current): waiting packets give unused memory back; bans and limits no longer follow the PC's clock |
-| Next: aegis-deflate | A library of its own (separate repo) that replaces velocity-native: the same native compression on every platform, Windows on Java 17 and 21 included, and no more conflict with Krypton forks |
+| 0.8.x | 0.8.0: throttle under large floods: one IPv6 /48 cannot fill the table, cleanup in small steps. 0.8.1: a quota for "unlimited" NBT from clients. 0.8.2: slow-reader guard. 0.8.3: packet headers are never written into a mod's own array. 0.8.4: waiting packets give unused memory back; bans and limits no longer follow the PC's clock |
+| 0.9.0 (current) | [aegis-deflate](https://github.com/SolarBiscuit/aegis-deflate), a library of its own, replaces velocity-native: the same native compression on every platform, Windows on Java 17 and 21 included. The optional OpenSSL cipher is gone: 0.93 to 1.04 times the speed of vanilla's |
 | Next: aegis-netty | A library of its own (separate repo): the parts of the pipeline and connection hardening that do not depend on Minecraft |
 | Next: phase 0 | Instrumentation: per-packet-type byte and compression counters, outbound queue high-water, `/aegis stats` |
 | Next: phase 1 | Backpressure-aware chunk pacing (nearest first, 3×3 never deferred)† |
@@ -132,12 +131,12 @@ Not planned:
 ## Requirements
 
 - Minecraft 1.20.1, Forge 47.x
-- Java 17 or newer. Native compression on Windows needs Java 22+. Java 24+ prints a native-access warning; `--illegal-native-access=allow` suppresses it.
-- Incompatible with Krypton forks that bundle velocity-native (Krypton Reforged, Krypton Reno): two modules export `com.velocitypowered.natives` and module resolution fails. Also incompatible with the old Axial and RatNetworking jars, which patch the same code. Forge stops at load with a message naming the conflicting mod.
+- Java 17 or newer. Java 24+ prints a native-access warning; `--illegal-native-access=allow` suppresses it.
+- Incompatible with the old Axial and RatNetworking jars, which patch the same code. Forge stops at load with a message naming the conflicting mod.
 
 ## Installation
 
-1. Remove Krypton Reforged / Krypton Reno, Axial / RatNetworking, and optionally Packet Fixer. If Packet Fixer stays, Aegis disables its overlapping modules.
+1. Remove Axial / RatNetworking, and optionally Packet Fixer and Krypton Reforged / Krypton Reno. If one of those stays, Aegis disables its overlapping modules.
 2. Put `aegis-1.20.1-<version>.jar` in `mods` on the server, the clients, or both.
 3. Configuration is `config/aegis.properties`. On first start it is seeded from `axial.properties` or `ratnetworking.properties` if either exists. Every module has an on/off switch.
 
@@ -147,7 +146,7 @@ Not planned:
 ./gradlew build
 ```
 
-Requires JDK 17. Output: `build/libs/aegis-1.20.1-<version>.jar`. `./gradlew test` runs the unit tests with Netty's leak detector at `paranoid`.
+Requires JDK 17, and [aegis-deflate](https://github.com/SolarBiscuit/aegis-deflate) cloned next to this folder with its native files built (`native/build.py`). Without them the jar works, but only with `java.util.zip`. Output: `build/libs/aegis-1.20.1-<version>.jar`. `./gradlew test` runs the unit tests with Netty's leak detector at `paranoid`.
 
 ## Licence and attribution
 
@@ -160,8 +159,8 @@ Derived or bundled components. Licence texts are in [`licenses/`](licenses/) and
 | Krypton | Andrew Steinborn and contributors | LGPL-3.0 | Derived code |
 | VMP | ishland | MIT | Derived code |
 | Packet Fixer | TonimatasDEV | MIT | Derived code |
-| velocity-native 3.4.0 | Velocity contributors | GPL-3.0 | Bundled unmodified (jar-in-jar). Contains libdeflate and links against the system OpenSSL |
-| libdeflate 1.26 | Eric Biggers, Google LLC | MIT | Bundled unmodified (official Windows x86_64 build) |
+| aegis-deflate 0.1.0-dev.6 | SolarBiscuit | MIT | Bundled unmodified (jar-in-jar) |
+| libdeflate 1.27 | Eric Biggers, Google LLC | MIT | Compiled into aegis-deflate's native files |
 
 Aegis is an independent project, not affiliated with or endorsed by Mojang Studios, Microsoft, Minecraft Forge, or the authors above.
 

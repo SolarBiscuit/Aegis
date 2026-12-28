@@ -1,5 +1,22 @@
 ## Before each jar rebuild: bump mod_version in gradle.properties (+0.0.1 per change, +0.1.0 when a change adds/removes 500+ lines, +1.0.0 only on request) and prepend an entry here.
 
+Aegis 1.20.1-0.9.0
+2026-12-28
+
+Native compression now comes from aegis-deflate, a small library of our own (https://github.com/SolarBiscuit/aegis-deflate), instead of velocity-native. Over 500 changed lines, hence 0.9.0.
+- libdeflate 1.27 on Linux (glibc and musl), Windows and macOS, on x86-64 and ARM64, from Java 17 on. Before, Windows had it only on x86-64 from Java 22, and Intel Macs not at all (architecture A9). Aegis itself was tested on Linux x86-64 only; the library alone is tested by its CI on all these systems.
+- Krypton Reforged and Krypton Reno no longer stop the game from starting next to Aegis (A10). Both contain velocity-native, and Java refuses two copies of it. Checked on the Better MC 4 server with Krypton Reno 26.1.1 and Krypton Reforged 0.2.3; not yet with a real client. Aegis turns its overlapping parts off next to them, so remove the fork to get everything.
+- One library instead of three ways to reach libdeflate (A11). The packets on the wire stay valid for every client.
+- The start log and /aegis say which compression is used and, if it is Java's, why.
+- Speed on Linux (Ryzen 5 5600X, Java 17 and 25) against 0.8.4: compressing is 4 to 5 % faster, decompressing and small packets are the same within the spread. The number of compressed bytes is the same. Not measured on Windows.
+
+The OpenSSL cipher is gone, and with it pipeline.encryption (off by default).
+- Measured in 0.8.4: 0.93 to 1.04 times the speed of vanilla's, clearly faster in 1 of 9 cases. Connections in online mode are encrypted as before, by vanilla's own cipher. If the setting was on, one line in the log says so.
+
+Also:
+- A client is only blamed for damaged data. Before, any error while decompressing counted as an offence, a server without memory included, and could ban the client for a minute. Test: onlyDamagedDataIsAnOffence.
+- A mod that sends a packet it has already freed still gets an error. That check was part of velocity-native, so Aegis now has its own. Test: aReleasedPacketIsRefusedInsteadOfSendingGarbage.
+
 Aegis 1.20.1-0.8.4
 2026-12-27
 

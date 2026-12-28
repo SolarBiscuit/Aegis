@@ -1,14 +1,13 @@
 package com.solarbiscuit.aegis.net.compression;
 
 import java.util.List;
+import java.util.zip.DataFormatException;
 
 import com.solarbiscuit.aegis.net.Limits;
-import com.solarbiscuit.aegis.net.NativeSupport;
 import com.solarbiscuit.aegis.net.QuietDecoderException;
 import com.solarbiscuit.aegis.net.VarInts;
 import com.solarbiscuit.aegis.net.security.Offence;
 import com.solarbiscuit.aegis.net.security.Security;
-import com.velocitypowered.natives.compression.VelocityCompressor;
 
 import io.netty.buffer.ByteBuf;
 import io.netty.channel.ChannelHandlerContext;
@@ -23,8 +22,8 @@ import net.minecraft.network.protocol.PacketFlow;
  * client too (vanilla and Krypton only check on the server; Packet Fixer turned the check into "unlimited", so one
  * small packet could make the receiver allocate up to 2 GiB).</li>
  * <li>A claimed size the compressed data cannot possibly produce (deflate expands at most ~1032x) is rejected.</li>
- * <li>Decompression never writes past the claimed size and must produce exactly that many bytes (Velocity's Java
- * fallback grew the output buffer without bound, vanilla left trailing zero bytes on short streams).</li>
+ * <li>Decompression never writes past the claimed size and must produce exactly that many bytes (vanilla left trailing
+ * zero bytes on short streams).</li>
  * <li>Uncompressed packets are passed on as a slice, not copied.</li>
  * </ul>
  */
@@ -78,36 +77,24 @@ public class AegisCompressDecoder extends MessageToMessageDecoder<ByteBuf> {
         if (claimed > compressed * Limits.MAX_DEFLATE_RATIO + 64) {
             throw reject(ctx, Offence.COMPRESSION_BOMB, "Badly compressed packet - " + compressed + " compressed bytes cannot inflate to " + claimed);
         }
-        // A zlib stream that asks for a preset dictionary (FLG bit 5) makes no progress in Velocity's Java inflate loop,
-        // which then spins the Netty thread forever. Nothing legitimate (vanilla, Velocity, libdeflate) sends one.
+        // A zlib stream that asks for a preset dictionary (FLG bit 5): nothing legitimate (vanilla, Velocity, libdeflate) sends
+        // one. The library refuses it too; here it gets an offence of its own.
         if (compressed < 2 || (in.getByte(in.readerIndex() + 1) & 0x20) != 0) {
             throw reject(ctx, compressed < 2 ? Offence.BAD_COMPRESSION : Offence.PRESET_DICTIONARY,
                     "Badly compressed packet - " + (compressed < 2 ? "truncated zlib header" : "preset dictionary"));
         }
 
-        VelocityCompressor c = this.compressor.get();
-        ByteBuf source = NativeSupport.ensureCompatible(ctx.alloc(), c, in, false);
-        // One spare byte: java.util.zip may need a last call with free output space to read the stream trailer. A
-        // stream that really produces more than the claimed size fails the size check below or hits the cap.
-        ByteBuf uncompressed = NativeSupport.preferredBuffer(ctx.alloc(), c, claimed + 1, claimed + 1);
+        ByteBuf uncompressed = ctx.alloc().directBuffer(claimed, claimed);
         try {
-            c.inflate(source, uncompressed, claimed);
-            if (uncompressed.readableBytes() != claimed) {
-                throw reject(ctx, Offence.BAD_COMPRESSION, "Badly compressed packet - decompressed to " + uncompressed.readableBytes() + " bytes instead of " + claimed);
-            }
-            out.add(uncompressed);
-        } catch (Throwable t) {
+            this.compressor.decompress(in, uncompressed, claimed);
+        } catch (DataFormatException e) {
             uncompressed.release();
-            if (t instanceof DecoderException de) {
-                throw de;
-            }
-            if (this.receiving == PacketFlow.SERVERBOUND) {
-                Security.offence(ctx.channel(), Offence.BAD_COMPRESSION, "invalid zlib stream: " + t);
-            }
-            throw new DecoderException("Badly compressed packet", t);
-        } finally {
-            source.release();
+            throw reject(ctx, Offence.BAD_COMPRESSION, "Badly compressed packet - " + e.getMessage());
+        } catch (Throwable t) {
+            uncompressed.release(); // no memory left, or a mistake of ours: not the client's offence
+            throw t;
         }
+        out.add(uncompressed);
     }
 
     /**

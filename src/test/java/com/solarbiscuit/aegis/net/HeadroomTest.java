@@ -16,8 +16,8 @@ import org.junit.jupiter.api.Test;
 
 import com.solarbiscuit.aegis.net.compression.AegisCompressEncoder;
 import com.solarbiscuit.aegis.net.compression.SharedCompressor;
-import com.velocitypowered.natives.compression.JavaVelocityCompressor;
 
+import io.github.solarbiscuit.aegis.deflate.Deflate;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.ByteBufUtil;
 import io.netty.buffer.PooledByteBufAllocator;
@@ -64,7 +64,7 @@ class HeadroomTest {
 
     private static EmbeddedChannel aegis(int threshold) {
         return new EmbeddedChannel(new AegisLengthPrepender(PacketFlow.CLIENTBOUND, true),
-                new AegisCompressEncoder(new SharedCompressor(JavaVelocityCompressor.FACTORY.create(6), 1), threshold));
+                new AegisCompressEncoder(new SharedCompressor(Deflate.javaBackend(), 6, 1), threshold));
     }
 
     private static byte[] wire(EmbeddedChannel ch) {
@@ -182,7 +182,7 @@ class HeadroomTest {
         // compressed the whole packet again into a buffer of twice the size.
         for (boolean nativeBackend : new boolean[] {false, true}) {
             EmbeddedChannel ch = new EmbeddedChannel(new AegisCompressEncoder(new SharedCompressor(
-                    nativeBackend ? NativeSupport.newCompressor() : JavaVelocityCompressor.FACTORY.create(6), 1), 0));
+                    nativeBackend ? Deflate.backend() : Deflate.javaBackend(), 6, 1), 0));
             for (int n : new int[] {1, 100, 4999, 5000, 5001, 65_536, 1 << 20, 5_000_000}) {
                 ByteBuf in = PooledByteBufAllocator.DEFAULT.directBuffer(n).writeBytes(bytes(n));
                 ch.writeOutbound(in);
@@ -207,7 +207,7 @@ class HeadroomTest {
             EmbeddedChannel ch = new EmbeddedChannel();
             ch.config().setAllocator(alloc);
             ch.pipeline().addLast(new AegisLengthPrepender(PacketFlow.CLIENTBOUND, true), new AegisCompressEncoder(new SharedCompressor(
-                    nativeBackend ? NativeSupport.newCompressor() : JavaVelocityCompressor.FACTORY.create(6), 1), 256));
+                    nativeBackend ? Deflate.backend() : Deflate.javaBackend(), 6, 1), 256));
             for (int length : new int[] {1000, 1100, 2000, 20_000, 1_000_000}) {
                 byte[] half = bytes(length);
                 Arrays.fill(half, length / 2, length, (byte) 0);

@@ -13,8 +13,7 @@ import net.minecraftforge.fml.loading.LoadingModList;
  */
 public final class ModCompat {
     public static final boolean PACKET_FIXER = present("packetfixer");
-    // Krypton Reno is "kreno". Forks that bundle velocity-native cannot even start next to Aegis (two modules
-    // export com.velocitypowered.natives); mods.toml turns that into a readable error. This covers forks without natives.
+    // Krypton Reno is "kreno". Up to 0.8.x, forks that bundle velocity-native could not even start next to Aegis, which bundled it too.
     public static final boolean KRYPTON = present("krypton") || present("kreno") || present("kryptonfnp") || present("krypton_fnp") || present("pluto");
     public static final boolean VMP = present("vmp");
     public static final boolean RAKNETIFY = present("raknetify");

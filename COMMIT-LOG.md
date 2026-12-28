@@ -3,6 +3,15 @@
 Commit messages per built version, newest first. Since 2026-12-23 releases are committed locally as they are finished and
 pushed when they are tested.
 
+## 0.9.0 (2026-12-28)
+
+```
+0.9.0: native compression from aegis-deflate on every system
+
+Replaces velocity-native and the bundled Windows libdeflate. Krypton forks no
+longer stop the game from starting next to Aegis. Drops the OpenSSL cipher.
+```
+
 ## 0.8.4 (2026-12-27)
 
 ```

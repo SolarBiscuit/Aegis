@@ -8,25 +8,17 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import java.security.SecureRandom;
 import java.time.Duration;
 import java.util.Random;
 
-import javax.crypto.Cipher;
-import javax.crypto.SecretKey;
-import javax.crypto.spec.IvParameterSpec;
-import javax.crypto.spec.SecretKeySpec;
-
 import org.junit.jupiter.api.Test;
 
-import com.solarbiscuit.aegis.net.cipher.AegisCipherDecoder;
-import com.solarbiscuit.aegis.net.cipher.AegisCipherEncoder;
 import com.solarbiscuit.aegis.net.compression.AegisCompressDecoder;
 import com.solarbiscuit.aegis.net.compression.AegisCompressEncoder;
 import com.solarbiscuit.aegis.net.compression.SharedCompressor;
-import com.velocitypowered.natives.compression.JavaVelocityCompressor;
-import com.velocitypowered.natives.encryption.JavaVelocityCipher;
 
+import io.github.solarbiscuit.aegis.deflate.Deflate;
+import io.github.solarbiscuit.aegis.deflate.DeflateBackend;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.ByteBufUtil;
 import io.netty.buffer.Unpooled;
@@ -208,7 +200,7 @@ class PipelineTest {
     }
 
     private static EmbeddedChannel compressionChannel(int threshold, PacketFlow receiving) {
-        SharedCompressor shared = new SharedCompressor(JavaVelocityCompressor.FACTORY.create(6), 2);
+        SharedCompressor shared = new SharedCompressor(Deflate.javaBackend(), 6, 2);
         return new EmbeddedChannel(new AegisCompressDecoder(shared, receiving, threshold, true), new AegisCompressEncoder(shared, threshold));
     }
 
@@ -261,7 +253,7 @@ class PipelineTest {
     void javaCompressionMatchesVanillaBytes() {
         // Determinism: with the Java backend, the bytes on the wire are exactly vanilla's (same zlib, same level).
         EmbeddedChannel vanilla = new EmbeddedChannel(new net.minecraft.network.CompressionEncoder(256));
-        EmbeddedChannel ours = new EmbeddedChannel(new AegisCompressEncoder(new SharedCompressor(JavaVelocityCompressor.FACTORY.create(6), 1), 256));
+        EmbeddedChannel ours = new EmbeddedChannel(new AegisCompressEncoder(new SharedCompressor(Deflate.javaBackend(), 6, 1), 256));
         for (byte[] p : corpus()) {
             vanilla.writeOutbound(Unpooled.wrappedBuffer(p));
             ours.writeOutbound(Unpooled.directBuffer(p.length).writeBytes(p));
@@ -275,12 +267,10 @@ class PipelineTest {
     void everyBackendDecodesToTheSamePackets() {
         // Native libdeflate compresses to different bytes than zlib, but every backend must decode every other's output
         // to the original packet.
-        java.util.function.Supplier<com.velocitypowered.natives.compression.VelocityCompressor> zlib = () -> JavaVelocityCompressor.FACTORY.create(6);
-        java.util.function.Supplier<com.velocitypowered.natives.compression.VelocityCompressor> chosen = NativeSupport::newCompressor;
-        for (var encoder : java.util.List.of(zlib, chosen)) {
-            for (var decoder : java.util.List.of(zlib, chosen)) {
-                EmbeddedChannel enc = new EmbeddedChannel(new AegisCompressEncoder(new SharedCompressor(encoder.get(), 1), 256));
-                EmbeddedChannel dec = new EmbeddedChannel(new AegisCompressDecoder(new SharedCompressor(decoder.get(), 1), PacketFlow.CLIENTBOUND, 256, true));
+        for (DeflateBackend encoder : java.util.List.of(Deflate.javaBackend(), Deflate.backend())) {
+            for (DeflateBackend decoder : java.util.List.of(Deflate.javaBackend(), Deflate.backend())) {
+                EmbeddedChannel enc = new EmbeddedChannel(new AegisCompressEncoder(new SharedCompressor(encoder, 6, 1), 256));
+                EmbeddedChannel dec = new EmbeddedChannel(new AegisCompressDecoder(new SharedCompressor(decoder, 6, 1), PacketFlow.CLIENTBOUND, 256, true));
                 for (byte[] p : corpus()) {
                     enc.writeOutbound(Unpooled.directBuffer(p.length).writeBytes(p));
                     dec.writeInbound((ByteBuf) enc.readOutbound());
@@ -317,7 +307,7 @@ class PipelineTest {
 
     @Test
     void streamLargerThanClaimedIsRejected() {
-        // Decompression bomb against Velocity's Java fallback: claims 300 bytes, inflates to 1 MiB.
+        // Decompression bomb: claims 300 bytes, inflates to 1 MiB.
         EmbeddedChannel dec = compressionChannel(256, PacketFlow.CLIENTBOUND);
         assertThrows(DecoderException.class, () -> dec.writeInbound(compressedPacket(300, new byte[1024 * 1024])));
         dec.finishAndReleaseAll();
@@ -332,8 +322,7 @@ class PipelineTest {
 
     @Test
     void presetDictionaryStreamIsRejectedInsteadOfSpinning() {
-        // A zlib stream that asks for a preset dictionary (FDICT): Velocity's Java inflate loop made no progress on it
-        // and spun the Netty thread forever.
+        // A zlib stream that asks for a preset dictionary (FDICT): up to 0.1.1 it spun the Netty thread forever.
         java.util.zip.Deflater d = new java.util.zip.Deflater();
         d.setDictionary(compressible(64));
         d.setInput(compressible(4000));
@@ -376,7 +365,7 @@ class PipelineTest {
 
     @Test
     void sharedCompressorIsFreedOnlyAfterBothHandlers() {
-        SharedCompressor shared = new SharedCompressor(JavaVelocityCompressor.FACTORY.create(6), 2);
+        SharedCompressor shared = new SharedCompressor(Deflate.javaBackend(), 6, 2);
         AegisCompressDecoder decoder = new AegisCompressDecoder(shared, PacketFlow.CLIENTBOUND, 256, true);
         AegisCompressEncoder encoder = new AegisCompressEncoder(shared, 256);
         EmbeddedChannel ch = new EmbeddedChannel(decoder, encoder);
@@ -389,35 +378,95 @@ class PipelineTest {
         assertFalse(ch.finish());
     }
 
+    /** Compressing reads the packet by address, which works on released memory too: nobody would notice the garbage. */
     @Test
-    void cipherMatchesVanillaAesCfb8() throws Exception {
-        byte[] keyBytes = new byte[16];
-        new SecureRandom().nextBytes(keyBytes);
-        SecretKey key = new SecretKeySpec(keyBytes, "AES");
-        Cipher vanilla = Cipher.getInstance("AES/CFB8/NoPadding");
-        vanilla.init(Cipher.ENCRYPT_MODE, key, new IvParameterSpec(keyBytes));
-
-        EmbeddedChannel enc = new EmbeddedChannel(new AegisCipherEncoder(JavaVelocityCipher.FACTORY.forEncryption(key)));
-        EmbeddedChannel dec = new EmbeddedChannel(new AegisCipherDecoder(JavaVelocityCipher.FACTORY.forDecryption(key)));
-        for (int i = 0; i < 50; i++) {
-            byte[] plain = randomBytes(1 + RANDOM.nextInt(20000));
-            ByteBuf direct = Unpooled.directBuffer(plain.length);
-            direct.writeBytes(plain);
-            enc.writeOutbound(direct);
-            ByteBuf cipherText = enc.readOutbound();
-            assertArrayEquals(vanilla.update(plain), ByteBufUtil.getBytes(cipherText));
-            dec.writeInbound(cipherText);
-            ByteBuf back = dec.readInbound();
-            assertArrayEquals(plain, ByteBufUtil.getBytes(back));
-            back.release();
+    void aReleasedPacketIsRefusedInsteadOfSendingGarbage() {
+        for (DeflateBackend backend : java.util.List.of(Deflate.javaBackend(), Deflate.backend())) {
+            for (int size : new int[] {100, 5000}) {
+                EmbeddedChannel ch = new EmbeddedChannel(new AegisCompressEncoder(new SharedCompressor(backend, 6, 1), 256));
+                ch.config().setAllocator(io.netty.buffer.PooledByteBufAllocator.DEFAULT);
+                ByteBuf packet = io.netty.buffer.PooledByteBufAllocator.DEFAULT.directBuffer(size).writeBytes(randomBytes(size));
+                packet.release();
+                assertThrows(io.netty.util.IllegalReferenceCountException.class, () -> ch.writeOutbound(packet), size + " bytes, " + backend.name());
+                assertNull(ch.readOutbound());
+                assertFalse(ch.finish());
+            }
         }
-        // Read-only input must not be modified in place.
-        byte[] plain = randomBytes(100);
-        byte[] copy = plain.clone();
-        enc.writeOutbound(Unpooled.wrappedBuffer(plain).asReadOnly());
-        ((ByteBuf) enc.readOutbound()).release();
-        assertArrayEquals(copy, plain);
-        assertFalse(enc.finish());
-        assertFalse(dec.finish());
+    }
+
+    /** Composite, read-only and heap buffers, and one that starts in the middle, all give the packet's bytes and stay as they are. */
+    @Test
+    void everyKindOfBufferIsCompressedAndDecompressed() {
+        byte[] p = compressible(6000);
+        for (DeflateBackend backend : java.util.List.of(Deflate.javaBackend(), Deflate.backend())) {
+            java.util.function.UnaryOperator<ByteBuf> parts = b -> {
+                int half = b.readableBytes() / 2;
+                return Unpooled.wrappedBuffer(b.readRetainedSlice(half), b); // two parts
+            };
+            java.util.List<java.util.function.UnaryOperator<ByteBuf>> kinds = java.util.List.of(b -> b, ByteBuf::asReadOnly, parts,
+                    b -> copy(b, Unpooled.buffer()), b -> copy(b, Unpooled.directBuffer().writeZero(7)).skipBytes(7));
+            for (int kind = 0; kind < kinds.size(); kind++) {
+                String what = "kind " + kind + ", " + backend.name();
+                EmbeddedChannel enc = new EmbeddedChannel(new AegisCompressEncoder(new SharedCompressor(backend, 6, 1), 256));
+                EmbeddedChannel dec = new EmbeddedChannel(new AegisCompressDecoder(new SharedCompressor(backend, 6, 1), PacketFlow.CLIENTBOUND, 256, true));
+                ByteBuf packet = Unpooled.directBuffer(p.length).writeBytes(p);
+                enc.writeOutbound(kinds.get(kind).apply(packet));
+                assertEquals(0, packet.refCnt(), "the packet must not leak: " + what);
+                ByteBuf wire = enc.readOutbound();
+                dec.writeInbound(kinds.get(kind).apply(wire));
+                assertArrayEquals(p, readAll(dec, true), what);
+                assertEquals(0, wire.refCnt(), "the compressed packet must not leak: " + what);
+                assertFalse(enc.finish());
+                assertFalse(dec.finish());
+            }
+        }
+    }
+
+    private static ByteBuf copy(ByteBuf from, ByteBuf to) {
+        to.writeBytes(from);
+        from.release();
+        return to;
+    }
+
+    private static EmbeddedChannel from(String address, io.netty.channel.ChannelHandler... handlers) {
+        java.net.SocketAddress remote = new java.net.InetSocketAddress(address, 50_000);
+        return new EmbeddedChannel(handlers) {
+            @Override
+            protected java.net.SocketAddress remoteAddress0() {
+                return remote;
+            }
+
+            @Override
+            public java.net.SocketAddress remoteAddress() {
+                return remote;
+            }
+        };
+    }
+
+    private static boolean banned(String address) {
+        EmbeddedChannel next = from(address);
+        com.solarbiscuit.aegis.net.security.Security.onConnect(next);
+        boolean refused = !next.isOpen();
+        next.finishAndReleaseAll();
+        return refused;
+    }
+
+    /** Up to 0.8.4 every error while decompressing was the client's offence, and banned it: also no memory left, or a mistake of ours. */
+    @Test
+    void onlyDamagedDataIsAnOffence() {
+        SharedCompressor closed = new SharedCompressor(Deflate.backend(), 6, 1);
+        closed.release();
+        EmbeddedChannel ours = from("203.0.113.7", new AegisCompressDecoder(closed, PacketFlow.SERVERBOUND, 256, true));
+        assertThrows(DecoderException.class, () -> ours.writeInbound(compressedPacket(4000, compressible(4000))));
+        assertFalse(banned("203.0.113.7"), "our mistake");
+        ours.finishAndReleaseAll();
+
+        for (DeflateBackend backend : java.util.List.of(Deflate.javaBackend(), Deflate.backend())) {
+            String address = backend == Deflate.javaBackend() ? "203.0.113.8" : "203.0.113.9";
+            EmbeddedChannel theirs = from(address, new AegisCompressDecoder(new SharedCompressor(backend, 6, 1), PacketFlow.SERVERBOUND, 256, true));
+            assertThrows(DecoderException.class, () -> theirs.writeInbound(compressedPacket(4001, compressible(4000))));
+            assertTrue(banned(address), "damaged data, " + backend.name());
+            theirs.finishAndReleaseAll();
+        }
     }
 }

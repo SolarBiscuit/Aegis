@@ -17,8 +17,6 @@
     "access.ServerLevelAccessor",
     "compression.ConnectionCompressionMixin",
     "disconnect.ConnectionDisconnectMixin",
-    "encryption.ConnectionEncryptionMixin",
-    "encryption.ServerLoginPacketListenerImplMixin",
     "flush.ChunkMapFlushMixin",
     "flush.ConnectionFlushMixin",
     "flush.ServerChunkCacheFlushMixin",
@@ -46,8 +44,5 @@
     "tracking.ChunkMapEntityLookupMixin",
     "tracking.ChunkMapTrackingMixin",
     "varint.FriendlyByteBufVarIntMixin"
-  ],
-  "client": [
-    "encryption.ClientHandshakePacketListenerImplMixin"
   ]
 }

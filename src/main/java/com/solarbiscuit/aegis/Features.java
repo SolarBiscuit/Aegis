@@ -11,7 +11,6 @@ public final class Features {
     public static final boolean FRAME_DECODER;
     public static final boolean PREPENDER;
     public static final boolean COMPRESSION;
-    public static final boolean ENCRYPTION;
     public static final boolean FAST_VARINT;
     public static final boolean HEAP_COPY_PAYLOADS;
     public static final boolean LEGACY_QUERY_FIX;
@@ -43,7 +42,6 @@ public final class Features {
         FRAME_DECODER = AegisConfig.frameDecoder && !pf && !krypton;
         PREPENDER = AegisConfig.zeroCopyPrepender && !pf && !krypton;
         COMPRESSION = AegisConfig.compression && !pf && !krypton;
-        ENCRYPTION = AegisConfig.encryption && !krypton;
         FAST_VARINT = AegisConfig.fastVarInt && !krypton;
         HEAP_COPY_PAYLOADS = AegisConfig.heapCopyPayloads && !krypton;
         LEGACY_QUERY_FIX = AegisConfig.legacyQueryFix && !krypton;
@@ -73,7 +71,6 @@ public final class Features {
         flag(sb, "frameDecoder", Features.FRAME_DECODER);
         flag(sb, "prepender", Features.PREPENDER);
         flag(sb, "compression", Features.COMPRESSION);
-        flag(sb, "encryption", Features.ENCRYPTION);
         flag(sb, "fastVarInt", Features.FAST_VARINT);
         flag(sb, "heapCopyPayloads", Features.HEAP_COPY_PAYLOADS);
         flag(sb, "legacyQueryFix", Features.LEGACY_QUERY_FIX);

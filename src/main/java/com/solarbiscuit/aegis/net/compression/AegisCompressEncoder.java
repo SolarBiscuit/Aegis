@@ -1,14 +1,14 @@
 package com.solarbiscuit.aegis.net.compression;
 
 import com.solarbiscuit.aegis.net.Headroom;
-import com.solarbiscuit.aegis.net.NativeSupport;
 import com.solarbiscuit.aegis.net.VarInts;
-import com.velocitypowered.natives.compression.VelocityCompressor;
 
+import io.github.solarbiscuit.aegis.deflate.Deflate;
 import io.netty.buffer.ByteBuf;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelPromise;
 import io.netty.handler.codec.MessageToByteEncoder;
+import io.netty.util.IllegalReferenceCountException;
 
 /**
  * Compression (Krypton/Velocity design): compresses straight from the packet buffer into the output buffer. Vanilla
@@ -33,6 +33,11 @@ public class AegisCompressEncoder extends MessageToByteEncoder<ByteBuf> {
 
     @Override
     public void write(ChannelHandlerContext ctx, Object msg, ChannelPromise promise) throws Exception {
+        if (msg instanceof ByteBuf released && released.refCnt() == 0) {
+            // A bug of the sender. An address does not show it: the pool could hand out the same memory as the output, and garbage
+            // would be sent.
+            throw new IllegalReferenceCountException(0);
+        }
         if (msg instanceof ByteBuf buf && buf.readableBytes() < this.threshold && Headroom.usable(buf, 1)) {
             Headroom.prependVarInt(buf, 0, 1);
             ctx.write(buf, promise);
@@ -50,13 +55,7 @@ public class AegisCompressEncoder extends MessageToByteEncoder<ByteBuf> {
             return;
         }
         VarInts.write(out, length);
-        VelocityCompressor c = this.compressor.get();
-        ByteBuf source = NativeSupport.ensureCompatible(ctx.alloc(), c, msg, false);
-        try {
-            c.deflate(source, out);
-        } finally {
-            source.release();
-        }
+        this.compressor.compress(msg, out);
         // It may wait a long time for a slow client, and SlowReaderGuard counts what is in a buffer, not how large it is.
         int unused = out.writableBytes();
         if (unused >= MIN_UNUSED && unused >= out.writerIndex()) {
@@ -70,17 +69,8 @@ public class AegisCompressEncoder extends MessageToByteEncoder<ByteBuf> {
         if (length < this.threshold) {
             return Headroom.reserve(ctx.alloc().ioBuffer(Headroom.BYTES + 1 + length));
         }
-        // Room for the size prefix and the worst case, so libdeflate never has to start over with a doubled buffer.
-        int initial = (int) Math.min(Headroom.BYTES + 5 + zlibBound(length), Integer.MAX_VALUE);
-        return Headroom.reserve(NativeSupport.preferredBuffer(ctx.alloc(), this.compressor.get(), initial, Integer.MAX_VALUE));
-    }
-
-    /**
-     * The most bytes a zlib stream of {@code length} incompressible bytes takes: libdeflate_zlib_compress_bound, which is
-     * 5 bytes per stored block of at least 5,000 bytes, and 6 for the zlib header and checksum. java.util.zip stays below.
-     */
-    static long zlibBound(int length) {
-        return length + 5L * Math.max((length + 4999L) / 5000, 1) + 6;
+        // Room for the size prefix and the worst case, so that nothing is ever compressed twice.
+        return Headroom.reserve(ctx.alloc().directBuffer(Math.addExact(Headroom.BYTES + 5, Deflate.zlibBound(length))));
     }
 
     public int getThreshold() {

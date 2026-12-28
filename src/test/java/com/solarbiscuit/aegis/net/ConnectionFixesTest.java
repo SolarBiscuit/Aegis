@@ -17,22 +17,15 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.LockSupport;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.function.Supplier;
-import java.util.zip.DataFormatException;
 
 import org.junit.jupiter.api.Test;
 
-import com.solarbiscuit.aegis.net.cipher.AegisCipherDecoder;
-import com.solarbiscuit.aegis.net.cipher.AegisCipherEncoder;
-import com.solarbiscuit.aegis.net.cipher.CipherInstaller;
 import com.solarbiscuit.aegis.net.compression.AegisCompressDecoder;
 import com.solarbiscuit.aegis.net.compression.AegisCompressEncoder;
 import com.solarbiscuit.aegis.net.compression.CompressionInstaller;
-import com.velocitypowered.natives.compression.JavaVelocityCompressor;
-import com.velocitypowered.natives.compression.VelocityCompressor;
-import com.velocitypowered.natives.encryption.VelocityCipher;
-import com.velocitypowered.natives.util.BufferPreference;
 
+import io.github.solarbiscuit.aegis.deflate.Deflate;
+import io.github.solarbiscuit.aegis.deflate.NativeCounters;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
 import io.netty.channel.Channel;
@@ -168,40 +161,6 @@ class ConnectionFixesTest {
 
     // ---- compressor never leaked by setupCompression ----
 
-    /** Java compressor that counts how often it is created and closed. */
-    private static final class Counting implements Supplier<VelocityCompressor> {
-        final AtomicInteger created = new AtomicInteger();
-        final AtomicInteger closed = new AtomicInteger();
-
-        @Override
-        public VelocityCompressor get() {
-            this.created.incrementAndGet();
-            VelocityCompressor delegate = JavaVelocityCompressor.FACTORY.create(6);
-            return new VelocityCompressor() {
-                @Override
-                public void inflate(ByteBuf source, ByteBuf destination, int uncompressedSize) throws DataFormatException {
-                    delegate.inflate(source, destination, uncompressedSize);
-                }
-
-                @Override
-                public void deflate(ByteBuf source, ByteBuf destination) throws DataFormatException {
-                    delegate.deflate(source, destination);
-                }
-
-                @Override
-                public BufferPreference preferredBufferType() {
-                    return delegate.preferredBufferType();
-                }
-
-                @Override
-                public void close() {
-                    Counting.this.closed.incrementAndGet();
-                    delegate.close();
-                }
-            };
-        }
-    }
-
     private static EmbeddedChannel connection(boolean withEncoder) {
         EmbeddedChannel ch = new EmbeddedChannel();
         ch.pipeline().addLast("decoder", new ChannelDuplexHandler());
@@ -213,114 +172,45 @@ class ConnectionFixesTest {
 
     @Test
     void compressionIsInstalledAndFreedOnClose() {
-        Counting compressors = new Counting();
+        long created = NativeCounters.created();
+        long closed = NativeCounters.closed();
         EmbeddedChannel ch = connection(true);
-        assertTrue(CompressionInstaller.install(ch, PacketFlow.SERVERBOUND, 256, true, compressors, h -> {
+        assertTrue(CompressionInstaller.install(ch, PacketFlow.SERVERBOUND, 256, true, Deflate.javaBackend(), 6, h -> {
         }));
         assertInstanceOf(AegisCompressDecoder.class, ch.pipeline().get("decompress"));
         assertInstanceOf(AegisCompressEncoder.class, ch.pipeline().get("compress"));
         // A new threshold reuses the handlers.
-        assertTrue(CompressionInstaller.install(ch, PacketFlow.SERVERBOUND, 512, true, compressors, h -> {
+        assertTrue(CompressionInstaller.install(ch, PacketFlow.SERVERBOUND, 512, true, Deflate.javaBackend(), 6, h -> {
         }));
-        assertEquals(1, compressors.created.get());
+        assertEquals(1, NativeCounters.created() - created);
         ch.close();
-        assertEquals(1, compressors.closed.get());
+        assertEquals(1, NativeCounters.closed() - closed);
         assertFalse(ch.finish());
     }
 
     @Test
     void closedConnectionGetsNoCompressor() {
-        Counting compressors = new Counting();
+        long created = NativeCounters.created();
+        long closed = NativeCounters.closed();
         EmbeddedChannel ch = connection(true);
         ch.close(); // the pipeline is torn down: a handler added now would never be removed
-        assertTrue(CompressionInstaller.install(ch, PacketFlow.SERVERBOUND, 256, true, compressors, h -> {
+        assertTrue(CompressionInstaller.install(ch, PacketFlow.SERVERBOUND, 256, true, Deflate.javaBackend(), 6, h -> {
         }));
-        assertEquals(compressors.created.get(), compressors.closed.get());
+        assertEquals(NativeCounters.created() - created, NativeCounters.closed() - closed);
         assertFalse(ch.finish());
     }
 
     @Test
     void failedInstallReleasesTheUnattachedHalf() {
-        Counting compressors = new Counting();
+        long created = NativeCounters.created();
+        long closed = NativeCounters.closed();
         EmbeddedChannel ch = connection(false); // no "encoder": adding "compress" before it throws
-        assertThrows(NoSuchElementException.class, () -> CompressionInstaller.install(ch, PacketFlow.SERVERBOUND, 256, true, compressors, h -> {
+        assertThrows(NoSuchElementException.class, () -> CompressionInstaller.install(ch, PacketFlow.SERVERBOUND, 256, true, Deflate.javaBackend(), 6, h -> {
         }));
-        assertEquals(1, compressors.created.get());
-        assertEquals(0, compressors.closed.get(), "the decoder that did get added still uses it");
+        assertEquals(1, NativeCounters.created() - created);
+        assertEquals(0, NativeCounters.closed() - closed, "the decoder that did get added still uses it");
         ch.close();
-        assertEquals(1, compressors.closed.get());
-        assertFalse(ch.finish());
-    }
-
-    // ---- cipher install never leaks a native cipher (0.5.4) ----
-
-    /** A cipher that does nothing but count close() calls, standing in for velocity-native's OpenSSL cipher. */
-    private static final class CountingCipher implements VelocityCipher {
-        final AtomicInteger closed = new AtomicInteger();
-
-        @Override
-        public void process(ByteBuf source) {
-        }
-
-        @Override
-        public BufferPreference preferredBufferType() {
-            return BufferPreference.DIRECT_PREFERRED;
-        }
-
-        @Override
-        public void close() {
-            this.closed.incrementAndGet();
-        }
-    }
-
-    private static EmbeddedChannel framed(boolean withPrepender) {
-        EmbeddedChannel ch = new EmbeddedChannel();
-        ch.pipeline().addLast("splitter", new ChannelDuplexHandler());
-        if (withPrepender) {
-            ch.pipeline().addLast("prepender", new ChannelDuplexHandler());
-        }
-        return ch;
-    }
-
-    @Test
-    void ciphersAreInstalledAndFreedOnClose() {
-        CountingCipher dec = new CountingCipher();
-        CountingCipher enc = new CountingCipher();
-        EmbeddedChannel ch = framed(true);
-        assertTrue(CipherInstaller.install(ch, dec, enc));
-        assertInstanceOf(AegisCipherDecoder.class, ch.pipeline().get("decrypt"));
-        assertInstanceOf(AegisCipherEncoder.class, ch.pipeline().get("encrypt"));
-        assertEquals(0, dec.closed.get() + enc.closed.get());
-        ch.close();
-        assertEquals(1, dec.closed.get());
-        assertEquals(1, enc.closed.get());
-        assertFalse(ch.finish());
-    }
-
-    @Test
-    void failedCipherInstallClosesBothAndLeavesNoHalfPipeline() {
-        CountingCipher dec = new CountingCipher();
-        CountingCipher enc = new CountingCipher();
-        EmbeddedChannel ch = framed(false); // no "prepender": adding "encrypt" throws after "decrypt" was added
-        assertFalse(CipherInstaller.install(ch, dec, enc));
-        assertNull(ch.pipeline().get("decrypt"), "never decrypt without encrypt");
-        assertNull(ch.pipeline().get("encrypt"));
-        assertEquals(1, dec.closed.get());
-        assertEquals(1, enc.closed.get());
-        ch.close();
-        assertEquals(1, dec.closed.get(), "closed exactly once");
-        assertFalse(ch.finish());
-    }
-
-    @Test
-    void closedConnectionGetsNoCipher() {
-        CountingCipher dec = new CountingCipher();
-        CountingCipher enc = new CountingCipher();
-        EmbeddedChannel ch = framed(true);
-        ch.close();
-        assertFalse(CipherInstaller.install(ch, dec, enc));
-        assertEquals(1, dec.closed.get());
-        assertEquals(1, enc.closed.get());
+        assertEquals(1, NativeCounters.closed() - closed);
         assertFalse(ch.finish());
     }
 
@@ -328,60 +218,31 @@ class ConnectionFixesTest {
 
     @Test
     void nativeCompressorCountsBalanceOnEveryPath() {
-        long base = NativeCounters.liveCompressors();
+        long base = NativeCounters.live();
         EmbeddedChannel ch = connection(true);
-        assertTrue(CompressionInstaller.install(ch, PacketFlow.SERVERBOUND, 256, true, NativeSupport::newCompressor, h -> {
+        assertTrue(CompressionInstaller.install(ch, PacketFlow.SERVERBOUND, 256, true, NativeSupport.backend(), 6, h -> {
         }));
-        assertTrue(CompressionInstaller.install(ch, PacketFlow.SERVERBOUND, 512, true, NativeSupport::newCompressor, h -> {
+        assertTrue(CompressionInstaller.install(ch, PacketFlow.SERVERBOUND, 512, true, NativeSupport.backend(), 6, h -> {
         }));
-        assertEquals(base + 1, NativeCounters.liveCompressors(), "one context per connection, reused for a new threshold");
+        assertEquals(base + 1, NativeCounters.live(), "one context per connection, reused for a new threshold");
         ch.close();
-        assertEquals(base, NativeCounters.liveCompressors(), "freed on close");
+        assertEquals(base, NativeCounters.live(), "freed on close");
         assertFalse(ch.finish());
 
         EmbeddedChannel closed = connection(true);
         closed.close();
-        assertTrue(CompressionInstaller.install(closed, PacketFlow.SERVERBOUND, 256, true, NativeSupport::newCompressor, h -> {
+        assertTrue(CompressionInstaller.install(closed, PacketFlow.SERVERBOUND, 256, true, NativeSupport.backend(), 6, h -> {
         }));
-        assertEquals(base, NativeCounters.liveCompressors(), "closed connection");
+        assertEquals(base, NativeCounters.live(), "closed connection");
         assertFalse(closed.finish());
 
         EmbeddedChannel half = connection(false);
         assertThrows(NoSuchElementException.class, () -> CompressionInstaller.install(half, PacketFlow.SERVERBOUND, 256, true,
-                NativeSupport::newCompressor, h -> {
+                NativeSupport.backend(), 6, h -> {
                 }));
         half.close();
-        assertEquals(base, NativeCounters.liveCompressors(), "half-finished install");
+        assertEquals(base, NativeCounters.live(), "half-finished install");
         assertFalse(half.finish());
-
-        VelocityCompressor c = NativeSupport.newCompressor();
-        c.close();
-        c.close();
-        assertEquals(base, NativeCounters.liveCompressors(), "a second close neither double-frees nor double-counts");
-    }
-
-    @Test
-    void nativeCipherCountsBalanceOnEveryPath() throws Exception {
-        javax.crypto.SecretKey key = new javax.crypto.spec.SecretKeySpec(new byte[16], "AES");
-        long base = NativeCounters.liveCiphers();
-        EmbeddedChannel ch = framed(true);
-        assertTrue(CipherInstaller.install(ch, NativeSupport.newCipher(false, key), NativeSupport.newCipher(true, key)));
-        assertEquals(base + 2, NativeCounters.liveCiphers());
-        ch.close();
-        assertEquals(base, NativeCounters.liveCiphers(), "freed on close");
-        assertFalse(ch.finish());
-
-        EmbeddedChannel half = framed(false);
-        assertFalse(CipherInstaller.install(half, NativeSupport.newCipher(false, key), NativeSupport.newCipher(true, key)));
-        half.close();
-        assertEquals(base, NativeCounters.liveCiphers(), "failed install");
-        assertFalse(half.finish());
-
-        EmbeddedChannel closed = framed(true);
-        closed.close();
-        assertFalse(CipherInstaller.install(closed, NativeSupport.newCipher(false, key), NativeSupport.newCipher(true, key)));
-        assertEquals(base, NativeCounters.liveCiphers(), "closed connection");
-        assertFalse(closed.finish());
     }
 
     // ---- read timeout only raised for logins ----

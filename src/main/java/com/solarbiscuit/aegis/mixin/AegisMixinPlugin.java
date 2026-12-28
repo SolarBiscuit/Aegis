@@ -45,7 +45,6 @@ public class AegisMixinPlugin implements IMixinConfigPlugin {
             case "access" -> true;
             case "frame" -> name.startsWith("frame.PacketEncoderHeadroom") ? Features.PREPENDER : Features.FRAME_DECODER || Features.PREPENDER;
             case "compression" -> Features.COMPRESSION;
-            case "encryption" -> Features.ENCRYPTION;
             case "varint" -> Features.FAST_VARINT;
             case "leaks" -> name.startsWith("leaks.LegacyQuery") ? Features.LEGACY_QUERY_FIX : Features.HEAP_COPY_PAYLOADS;
             case "flush" -> Features.FLUSH;

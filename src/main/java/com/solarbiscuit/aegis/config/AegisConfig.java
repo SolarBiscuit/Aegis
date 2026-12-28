@@ -41,7 +41,6 @@ public final class AegisConfig {
     public static boolean zeroCopyPrepender;
     public static boolean compression;
     public static int compressionLevel;
-    public static boolean encryption;
     public static boolean natives;
     public static boolean fastVarInt;
     // --- leak fixes ---
@@ -115,13 +114,14 @@ public final class AegisConfig {
         zeroCopyPrepender = bool(props, "pipeline.zeroCopyPrepender", true,
                 "Writes the frame length as a separate small buffer instead of copying every outgoing packet once more.");
         compression = bool(props, "pipeline.compression", true,
-                "Replace the vanilla compression handlers (libdeflate on Linux x86_64/aarch64 and macOS arm64, and on Windows x64 with Java 22+; java.util.zip with direct buffers elsewhere). Also bounds every decompression to the size limits (decompression-bomb fix) and frees native zlib memory as soon as a connection closes.");
+                "Replace the vanilla compression handlers (libdeflate on Linux, Windows and macOS, x86-64 and ARM64; java.util.zip elsewhere). Also bounds every decompression to the size limits (decompression-bomb fix) and frees native zlib memory as soon as a connection closes.");
         compressionLevel = integer(props, "pipeline.compressionLevel", 6, 1, 12,
                 "Compression level. libdeflate: 1-12, Java: 1-9 (higher values are clamped). 6 matches vanilla's ratio; higher values send fewer bytes for more CPU.");
-        encryption = bool(props, "pipeline.encryption", false,
-                "Use native OpenSSL AES/CFB8 (online-mode only, Linux x86_64/aarch64 and macOS arm64) instead of vanilla's cipher. Off by default: measured on JDK 17 it is no faster than vanilla (CFB8 needs one AES operation per byte, and the JDK's AES intrinsics match OpenSSL), it only saves a copy. Never used without the native library.");
+        if ("true".equalsIgnoreCase(props.getProperty("pipeline.encryption", "").trim())) {
+            LOGGER.info("pipeline.encryption no longer exists: the OpenSSL cipher was no faster than vanilla's, which is used now. Connections are encrypted as before.");
+        }
         natives = bool(props, "pipeline.natives", true,
-                "Allow the bundled native libraries (velocity-native; libdeflate for Windows x64 on Java 22+). false = always use the Java implementations.");
+                "Allow the bundled native compression library (aegis-deflate with libdeflate). false = always use java.util.zip.");
         fastVarInt = bool(props, "pipeline.fastVarInt", true,
                 "VarInt size lookup table (about 10x faster than vanilla's loop; used for every packet and frame length).");
 

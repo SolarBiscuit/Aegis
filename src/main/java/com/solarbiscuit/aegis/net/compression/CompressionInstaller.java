@@ -1,10 +1,8 @@
 package com.solarbiscuit.aegis.net.compression;
 
 import java.util.function.Consumer;
-import java.util.function.Supplier;
 
-import com.velocitypowered.natives.compression.VelocityCompressor;
-
+import io.github.solarbiscuit.aegis.deflate.DeflateBackend;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelHandler;
 import io.netty.channel.ChannelPipeline;
@@ -31,7 +29,7 @@ public final class CompressionInstaller {
      * {@code endVanilla} is called for every vanilla handler that was replaced, to free its zlib state right away.
      */
     public static boolean install(Channel channel, PacketFlow receiving, int threshold, boolean validate,
-            Supplier<VelocityCompressor> compressors, Consumer<ChannelHandler> endVanilla) {
+            DeflateBackend backend, int level, Consumer<ChannelHandler> endVanilla) {
         ChannelPipeline pipeline = channel.pipeline();
         ChannelHandler decoder = pipeline.get("decompress");
         ChannelHandler encoder = pipeline.get("compress");
@@ -54,7 +52,7 @@ public final class CompressionInstaller {
         boolean newDecoder = !(decoder instanceof AegisCompressDecoder);
         boolean newEncoder = !(encoder instanceof AegisCompressEncoder);
         int unattached = (newDecoder ? 1 : 0) + (newEncoder ? 1 : 0);
-        SharedCompressor shared = unattached > 0 ? new SharedCompressor(compressors.get(), unattached) : null;
+        SharedCompressor shared = unattached > 0 ? new SharedCompressor(backend, level, unattached) : null;
         try {
             if (newDecoder) {
                 AegisCompressDecoder replacement = new AegisCompressDecoder(shared, receiving, threshold, validate);

@@ -7,6 +7,7 @@ import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
+import com.solarbiscuit.aegis.config.AegisConfig;
 import com.solarbiscuit.aegis.mixin.access.CompressionDecoderAccessor;
 import com.solarbiscuit.aegis.mixin.access.CompressionEncoderAccessor;
 import com.solarbiscuit.aegis.net.NativeSupport;
@@ -35,7 +36,7 @@ public abstract class ConnectionCompressionMixin {
     @Inject(method = "setupCompression", at = @At("HEAD"), cancellable = true)
     private void aegis$setupCompression(int threshold, boolean validate, CallbackInfo ci) {
         if (this.channel != null && CompressionInstaller.install(this.channel, this.receiving, threshold, validate,
-                NativeSupport::newCompressor, ConnectionCompressionMixin::aegis$endVanilla)) {
+                NativeSupport.backend(), AegisConfig.compressionLevel, ConnectionCompressionMixin::aegis$endVanilla)) {
             ci.cancel();
         }
     }

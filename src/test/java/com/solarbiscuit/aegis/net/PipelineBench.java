@@ -13,13 +13,12 @@ import javax.crypto.spec.SecretKeySpec;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 
-import com.solarbiscuit.aegis.net.cipher.AegisCipherEncoder;
 import com.solarbiscuit.aegis.net.compression.AegisCompressDecoder;
 import com.solarbiscuit.aegis.net.compression.AegisCompressEncoder;
 import com.solarbiscuit.aegis.net.compression.SharedCompressor;
-import com.velocitypowered.natives.compression.JavaVelocityCompressor;
-import com.velocitypowered.natives.encryption.JavaVelocityCipher;
 
+import io.github.solarbiscuit.aegis.deflate.Deflate;
+import io.github.solarbiscuit.aegis.deflate.DeflateBackend;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.PooledByteBufAllocator;
 import io.netty.channel.ChannelHandler;
@@ -33,7 +32,7 @@ import net.minecraft.network.Varint21LengthFieldPrepender;
 import net.minecraft.network.protocol.PacketFlow;
 
 /**
- * Vanilla handlers vs Aegis's (Java implementations; the natives only exist for Linux/macOS arm64).
+ * Vanilla handlers vs Aegis's, with java.util.zip and with the native library.
  * Run with {@code gradlew test --tests *PipelineBench -Daegis.bench=true}.
  */
 @EnabledIfSystemProperty(named = "aegis.bench", matches = "true")
@@ -150,8 +149,8 @@ class PipelineBench {
         };
     }
 
-    private static long wireBytes(Supplier<com.velocitypowered.natives.compression.VelocityCompressor> compressor, byte[][] packets) {
-        EmbeddedChannel ch = channel(new AegisCompressEncoder(new SharedCompressor(compressor.get(), 1), 256));
+    private static long wireBytes(DeflateBackend backend, byte[][] packets) {
+        EmbeddedChannel ch = channel(new AegisCompressEncoder(new SharedCompressor(backend, 6, 1), 256));
         long total = 0;
         for (byte[] p : packets) {
             ByteBuf b = PooledByteBufAllocator.DEFAULT.directBuffer(p.length);
@@ -182,7 +181,7 @@ class PipelineBench {
 
         report("compression encoder (threshold 256)", measure(n, encode(() -> new ChannelHandler[]{new CompressionEncoder(256)}, packets)),
                 measure(n, encode(() -> {
-                    SharedCompressor shared = new SharedCompressor(JavaVelocityCompressor.FACTORY.create(6), 1);
+                    SharedCompressor shared = new SharedCompressor(Deflate.javaBackend(), 6, 1);
                     return new ChannelHandler[]{new AegisCompressEncoder(shared, 256)};
                 }, packets)));
 
@@ -204,7 +203,7 @@ class PipelineBench {
             ch.finishAndReleaseAll();
         };
         Runnable oursDecode = () -> {
-            SharedCompressor shared = new SharedCompressor(JavaVelocityCompressor.FACTORY.create(6), 1);
+            SharedCompressor shared = new SharedCompressor(Deflate.javaBackend(), 6, 1);
             EmbeddedChannel ch = channel(new AegisCompressDecoder(shared, PacketFlow.SERVERBOUND, 256, true));
             for (ByteBuf c : compressed) {
                 ch.writeInbound(c.retainedDuplicate());
@@ -214,27 +213,27 @@ class PipelineBench {
         };
         Result javaDecode = measure(n, oursDecode);
         report("compression decoder", measure(n, vanillaDecode), javaDecode);
-        boolean nativeCompression = !"Java".equals(NativeSupport.compressionName());
+        boolean nativeCompression = NativeSupport.backend().isNative();
         if (nativeCompression) {
             Result vanillaEncode = measure(n, encode(() -> new ChannelHandler[]{new CompressionEncoder(256)}, packets));
-            Result javaEncode = measure(n, encode(() -> new ChannelHandler[]{new AegisCompressEncoder(new SharedCompressor(JavaVelocityCompressor.FACTORY.create(6), 1), 256)}, packets));
-            Result nativeEncode = measure(n, encode(() -> new ChannelHandler[]{new AegisCompressEncoder(new SharedCompressor(NativeSupport.newCompressor(), 1), 256)}, packets));
+            Result javaEncode = measure(n, encode(() -> new ChannelHandler[]{new AegisCompressEncoder(new SharedCompressor(Deflate.javaBackend(), 6, 1), 256)}, packets));
+            Result nativeEncode = measure(n, encode(() -> new ChannelHandler[]{new AegisCompressEncoder(new SharedCompressor(NativeSupport.backend(), 6, 1), 256)}, packets));
             Result nativeDecode = measure(n, () -> {
-                EmbeddedChannel ch = channel(new AegisCompressDecoder(new SharedCompressor(NativeSupport.newCompressor(), 1), PacketFlow.SERVERBOUND, 256, true));
+                EmbeddedChannel ch = channel(new AegisCompressDecoder(new SharedCompressor(NativeSupport.backend(), 6, 1), PacketFlow.SERVERBOUND, 256, true));
                 for (ByteBuf c : compressed) {
                     ch.writeInbound(c.retainedDuplicate());
                     ((ByteBuf) ch.readInbound()).release();
                 }
                 ch.finishAndReleaseAll();
             });
-            System.out.println("native compression: " + NativeSupport.compressionName());
+            System.out.println("native compression: " + NativeSupport.backend().name());
             report("compression encoder (native)", vanillaEncode, nativeEncode);
             report("compression decoder (native)", measure(n, vanillaDecode), nativeDecode);
             report("encoder: Aegis Java -> native", "Java", javaEncode, "native", nativeEncode);
             report("decoder: Aegis Java -> native", "Java", javaDecode, "native", nativeDecode);
             // Bytes on the wire at the configured level, so a speedup is not just a worse ratio.
             System.out.printf("compressed bytes for the mix: Java %d, native %d%n",
-                    wireBytes(() -> JavaVelocityCompressor.FACTORY.create(6), packets), wireBytes(NativeSupport::newCompressor, packets));
+                    wireBytes(Deflate.javaBackend(), packets), wireBytes(NativeSupport.backend(), packets));
         }
         for (ByteBuf c : compressed) {
             c.release();
@@ -243,40 +242,7 @@ class PipelineBench {
         byte[] keyBytes = new byte[16];
         new SecureRandom().nextBytes(keyBytes);
         SecretKey key = new SecretKeySpec(keyBytes, "AES");
-        report("encryption (AES/CFB8, Java)", measure(n, encode(() -> {
-            try {
-                Cipher c = Cipher.getInstance("AES/CFB8/NoPadding");
-                c.init(Cipher.ENCRYPT_MODE, key, new IvParameterSpec(keyBytes));
-                return new ChannelHandler[]{new CipherEncoder(c)};
-            } catch (Exception e) {
-                throw new RuntimeException(e);
-            }
-        }, packets)), measure(n, encode(() -> {
-            try {
-                return new ChannelHandler[]{new AegisCipherEncoder(JavaVelocityCipher.FACTORY.forEncryption(key))};
-            } catch (Exception e) {
-                throw new RuntimeException(e);
-            }
-        }, packets)));
-        if (NativeSupport.nativeCipher()) {
-            report("encryption (" + NativeSupport.encryptionName() + ")", measure(n, encode(() -> {
-                try {
-                    Cipher c = Cipher.getInstance("AES/CFB8/NoPadding");
-                    c.init(Cipher.ENCRYPT_MODE, key, new IvParameterSpec(keyBytes));
-                    return new ChannelHandler[]{new CipherEncoder(c)};
-                } catch (Exception e) {
-                    throw new RuntimeException(e);
-                }
-            }, packets)), measure(n, encode(() -> {
-                try {
-                    return new ChannelHandler[]{new AegisCipherEncoder(NativeSupport.newCipher(true, key))};
-                } catch (Exception e) {
-                    throw new RuntimeException(e);
-                }
-            }, packets)));
-        }
-
-        // Online mode with Aegis's cipher off (the default): the zero-copy prepender writes the length header as a
+        // Online mode: the zero-copy prepender writes the length header as a
         // separate buffer, so vanilla's CipherEncoder runs twice per packet. Compared against the copying mode too.
         Supplier<ChannelHandler> vanillaCipher = () -> {
             try {

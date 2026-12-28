@@ -94,7 +94,7 @@ public final class OutboundBench {
     }
 
     private static ChannelHandler compression() {
-        return new AegisCompressEncoder(new SharedCompressor(NativeSupport.newCompressor(), 1), 256);
+        return new AegisCompressEncoder(new SharedCompressor(NativeSupport.backend(), 6, 1), 256);
     }
 
     public static void main(String[] args) {
@@ -103,7 +103,7 @@ public final class OutboundBench {
         // These shrink to less than half, so the encoder gives the unused part of the buffer back (since 0.8.4).
         byte[][] mediumPattern = packets(2_000, 1_500, 4_000, 95);
         byte[][] largePattern = packets(200, 8_000, 32_000, 95);
-        System.out.println("compression: " + NativeSupport.compressionName());
+        System.out.println("compression: " + NativeSupport.backend().name());
         run("small, no compression", () -> new ChannelHandler[] {framing()}, small);
         run("small, below the threshold", () -> new ChannelHandler[] {framing(), compression()}, small);
         run("small, below the threshold, AES", () -> new ChannelHandler[] {aes(), framing(), compression()}, small);

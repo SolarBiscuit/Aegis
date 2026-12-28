@@ -9,7 +9,7 @@ displayName = "${mod_name}"
 # Shown in the Forge mod list: docs/logo/aegis-logo.svg (rack + arrow shield, the CurseForge avatar) at 256x256.
 logoFile = "aegis_logo.png"
 authors = "${mod_authors}"
-credits = "Based on Krypton (Andrew Steinborn, LGPL-3.0), VMP (ishland, MIT), Packet Fixer (TonimatasDEV, MIT) and velocity-native (Velocity contributors, GPL-3.0)."
+credits = "Based on Krypton (Andrew Steinborn, LGPL-3.0), VMP (ishland, MIT), Packet Fixer (TonimatasDEV, MIT) and libdeflate (Eric Biggers, MIT)."
 description = '''
 ${mod_description}
 '''
@@ -28,26 +28,6 @@ side = "BOTH"
 modId = "minecraft"
 mandatory = true
 versionRange = "${minecraft_version_range}"
-ordering = "NONE"
-side = "BOTH"
-
-# Incompatible: Krypton forks bundle their own copy of velocity-native (Krypton Reforged shades it, Krypton Reno nests
-# it under another group id), and two modules exporting com.velocitypowered.natives stop Java from starting at all,
-# with an error that names neither mod. Forge 47 has no "incompatible" type; an optional dependency no version
-# satisfies makes FML log "Unsupported installed optional dependencies: Mod ID 'kreno', Requested by 'aegis'"
-# just before that crash (the module layer is still built first). Aegis includes Krypton's optimizations,
-# so remove the Krypton fork.
-[[dependencies."${mod_id}"]]
-modId = "krypton"
-mandatory = false
-versionRange = "(,0)"
-ordering = "NONE"
-side = "BOTH"
-
-[[dependencies."${mod_id}"]]
-modId = "kreno"
-mandatory = false
-versionRange = "(,0)"
 ordering = "NONE"
 side = "BOTH"
 

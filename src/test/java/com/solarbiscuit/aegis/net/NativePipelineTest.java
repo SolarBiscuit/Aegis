@@ -1,22 +1,16 @@
 package com.solarbiscuit.aegis.net;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import java.security.SecureRandom;
 import java.util.Random;
 import java.util.zip.Deflater;
 
-import javax.crypto.Cipher;
-import javax.crypto.SecretKey;
-import javax.crypto.spec.IvParameterSpec;
-import javax.crypto.spec.SecretKeySpec;
-
 import org.junit.jupiter.api.Test;
 
-import com.solarbiscuit.aegis.net.cipher.AegisCipherDecoder;
-import com.solarbiscuit.aegis.net.cipher.AegisCipherEncoder;
 import com.solarbiscuit.aegis.net.compression.AegisCompressDecoder;
 import com.solarbiscuit.aegis.net.compression.AegisCompressEncoder;
 import com.solarbiscuit.aegis.net.compression.SharedCompressor;
@@ -30,8 +24,8 @@ import io.netty.handler.codec.DecoderException;
 import net.minecraft.network.protocol.PacketFlow;
 
 /**
- * The same checks as PipelineTest, but with whatever implementation NativeSupport picks on this machine: Java on
- * Windows, libdeflate/OpenSSL on Linux and macOS arm64 (run in a Linux container to cover the natives).
+ * The same checks as PipelineTest, but with the backend the game would use: libdeflate on every supported system, unless the
+ * run denies native access on purpose ({@code --illegal-native-access=deny}).
  */
 class NativePipelineTest {
     private static final Random RANDOM = new Random(99);
@@ -48,10 +42,26 @@ class NativePipelineTest {
         return b;
     }
 
+    /** The fallback works everywhere, so without this check a build without native files would pass every test. */
+    @Test
+    void theNativeLibraryIsReallyInUse() {
+        System.out.println("NativePipelineTest: " + NativeSupport.describe());
+        boolean denied = java.lang.management.ManagementFactory.getRuntimeMXBean().getInputArguments().contains("--illegal-native-access=deny");
+        assertEquals(!denied, NativeSupport.backend().isNative(), NativeSupport.describe());
+        if (denied) {
+            assertTrue(NativeSupport.describe().contains("--enable-native-access"), "names the option that allows it: " + NativeSupport.describe());
+        }
+    }
+
+    @Test
+    void nativesCanBeTurnedOff() {
+        assertFalse(NativeSupport.backend(false).isNative());
+        assertEquals("java.util.zip [pipeline.natives=false]", NativeSupport.describe(false));
+    }
+
     @Test
     void compressionRoundTripAndBombs() {
-        System.out.println("NativePipelineTest: compression = " + NativeSupport.compressionName() + ", encryption = " + NativeSupport.encryptionName());
-        SharedCompressor shared = new SharedCompressor(NativeSupport.newCompressor(), 2);
+        SharedCompressor shared = new SharedCompressor(NativeSupport.backend(), 6, 2);
         EmbeddedChannel ch = pooled(new AegisCompressDecoder(shared, PacketFlow.CLIENTBOUND, 256, true), new AegisCompressEncoder(shared, 256));
         for (int i = 0; i < 300; i++) {
             int size = i % 10 == 0 ? 100_000 + RANDOM.nextInt(400_000) : 1 + RANDOM.nextInt(4000);
@@ -92,29 +102,5 @@ class NativePipelineTest {
         VarInts.write(buf, claimed);
         buf.writeBytes(out, 0, n);
         return buf;
-    }
-
-    @Test
-    void cipherMatchesVanilla() throws Exception {
-        byte[] keyBytes = new byte[16];
-        new SecureRandom().nextBytes(keyBytes);
-        SecretKey key = new SecretKeySpec(keyBytes, "AES");
-        Cipher vanilla = Cipher.getInstance("AES/CFB8/NoPadding");
-        vanilla.init(Cipher.ENCRYPT_MODE, key, new IvParameterSpec(keyBytes));
-        EmbeddedChannel enc = pooled(new AegisCipherEncoder(NativeSupport.newCipher(true, key)));
-        EmbeddedChannel dec = pooled(new AegisCipherDecoder(NativeSupport.newCipher(false, key)));
-        for (int i = 0; i < 200; i++) {
-            byte[] plain = new byte[1 + RANDOM.nextInt(70_000)];
-            RANDOM.nextBytes(plain);
-            enc.writeOutbound(i % 2 == 0 ? direct(plain) : Unpooled.wrappedBuffer(plain.clone()));
-            ByteBuf cipherText = enc.readOutbound();
-            assertArrayEquals(vanilla.update(plain), ByteBufUtil.getBytes(cipherText));
-            dec.writeInbound(cipherText);
-            ByteBuf back = dec.readInbound();
-            assertArrayEquals(plain, ByteBufUtil.getBytes(back));
-            back.release();
-        }
-        assertFalse(enc.finish());
-        assertFalse(dec.finish());
     }
 }
