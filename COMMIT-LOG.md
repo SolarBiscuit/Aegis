@@ -3,6 +3,14 @@
 Commit messages per built version, newest first. Since 2026-12-23 releases are committed locally as they are finished and
 pushed when they are tested.
 
+## 0.8.4 (2026-12-27)
+
+```
+0.8.4: waiting packets give unused memory back; limits ignore clock changes
+
+Benchmark for the OpenSSL cipher against vanilla's (CipherBench)
+```
+
 ## 0.8.3 (2026-12-24)
 
 ```

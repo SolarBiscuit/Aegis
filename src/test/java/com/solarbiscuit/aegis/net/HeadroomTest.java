@@ -3,9 +3,11 @@ package com.solarbiscuit.aegis.net;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.util.Arrays;
 import java.util.Random;
 
 import org.junit.jupiter.api.AfterAll;
@@ -20,6 +22,7 @@ import io.netty.buffer.ByteBuf;
 import io.netty.buffer.ByteBufUtil;
 import io.netty.buffer.PooledByteBufAllocator;
 import io.netty.buffer.Unpooled;
+import io.netty.buffer.UnpooledByteBufAllocator;
 import io.netty.channel.embedded.EmbeddedChannel;
 import io.netty.util.ResourceLeakDetector;
 import net.minecraft.network.CompressionEncoder;
@@ -190,6 +193,40 @@ class HeadroomTest {
                 out.release();
             }
             assertFalse(ch.finish());
+        }
+    }
+
+    /**
+     * What waits for a slow client is limited by what is in the buffers (SlowReaderGuard), so they must not hold much more
+     * than that. Up to 0.8.3 a compressed packet kept its worst-case size until it was sent.
+     */
+    @Test
+    void aPacketThatWaitsKeepsLittleUnusedMemory() {
+        for (boolean nativeBackend : new boolean[] {false, true}) {
+            UnpooledByteBufAllocator alloc = new UnpooledByteBufAllocator(true, true); // knows to the byte what is held
+            EmbeddedChannel ch = new EmbeddedChannel();
+            ch.config().setAllocator(alloc);
+            ch.pipeline().addLast(new AegisLengthPrepender(PacketFlow.CLIENTBOUND, true), new AegisCompressEncoder(new SharedCompressor(
+                    nativeBackend ? NativeSupport.newCompressor() : JavaVelocityCompressor.FACTORY.create(6), 1), 256));
+            for (int length : new int[] {1000, 1100, 2000, 20_000, 1_000_000}) {
+                byte[] half = bytes(length);
+                Arrays.fill(half, length / 2, length, (byte) 0);
+                for (byte[] data : new byte[][] {new byte[length], half, bytes(length)}) {
+                    ch.writeOutbound(alloc.directBuffer(length).writeBytes(data));
+                    ByteBuf out = ch.readOutbound();
+                    long held = alloc.metric().usedDirectMemory() + alloc.metric().usedHeapMemory();
+                    int used = out.writerIndex();
+                    String what = (nativeBackend ? "native, " : "Java, ") + length + " bytes: " + used + " used, " + held + " held";
+                    assertTrue(held < used + 1024 || held < 2L * used, what);
+                    if (length == 1000 || 2 * used > length + 100) {
+                        assertTrue(held > length, "not worth a copy: " + what);
+                    }
+                    assertNull(ch.readOutbound(), "the frame length still fits in front");
+                    out.release();
+                }
+            }
+            assertFalse(ch.finish());
+            assertEquals(0, alloc.metric().usedDirectMemory() + alloc.metric().usedHeapMemory());
         }
     }
 }

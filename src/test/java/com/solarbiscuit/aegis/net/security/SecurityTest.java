@@ -430,4 +430,39 @@ class SecurityTest {
         assertEquals(0, l.hit(9_999, 10_000));
         assertEquals(3, l.hit(10_000, 10_000), "the two suppressed events plus this one");
     }
+
+    /**
+     * Bans, limits and the rate of log lines must not follow the PC's clock: up to 0.8.3, setting it back an hour made a ban last
+     * an hour longer and kept the log silent about an address for that hour.
+     */
+    @Test
+    void nothingIsCountedWithTheTimeOfDay() throws Exception {
+        com.solarbiscuit.aegis.config.AegisConfig.load();
+        java.lang.reflect.Method state = Security.class.getDeclaredMethod("state");
+        state.setAccessible(true);
+        Object s = state.invoke(null);
+        for (String part : new String[] {"throttle", "log"}) {
+            java.lang.reflect.Method get = s.getClass().getDeclaredMethod(part);
+            get.setAccessible(true);
+            Object user = get.invoke(s);
+            java.lang.reflect.Field clock = user.getClass().getDeclaredField("clock");
+            clock.setAccessible(true);
+            long now = ((java.util.function.LongSupplier) clock.get(user)).getAsLong();
+            assertTrue(now >= 0 && now < Duration.ofDays(1).toMillis(), part + " counts from " + now);
+        }
+    }
+
+    @Test
+    void clockStartsAtZeroAndNeverRunsBackwards() throws Exception {
+        java.util.function.LongSupplier clock = ConnectionThrottle.clock();
+        long last = clock.getAsLong();
+        assertTrue(last >= 0 && last < 60_000, "starts at " + last);
+        long end = System.nanoTime() + 30_000_000;
+        while (System.nanoTime() < end) {
+            long now = clock.getAsLong();
+            assertTrue(now >= last, last + " -> " + now);
+            last = now;
+        }
+        assertTrue(last >= 29, "and it does count: " + last);
+    }
 }

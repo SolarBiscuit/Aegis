@@ -8,6 +8,7 @@ import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
+import java.util.function.LongSupplier;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -68,12 +69,13 @@ public final class Security {
                 }
             }
             List<ConnectionThrottle.Cidr> trusted = List.copyOf(parsed);
+            LongSupplier clock = ConnectionThrottle.clock();
             ConnectionThrottle throttle = null;
             if (Features.CONNECTION_THROTTLE) {
                 throttle = new ConnectionThrottle(AegisConfig.throttleConnections, AegisConfig.throttleWindowSeconds * 1000L,
-                        AegisConfig.maxPendingPerAddress, AegisConfig.offenceBanSeconds * 1000L, trusted, System::currentTimeMillis);
+                        AegisConfig.maxPendingPerAddress, AegisConfig.offenceBanSeconds * 1000L, trusted, clock);
             }
-            SecurityLog log = new SecurityLog(Features.BLOCK_LOG ? logsDir().resolve("aegis-security.log") : null, System::currentTimeMillis);
+            SecurityLog log = new SecurityLog(Features.BLOCK_LOG ? logsDir().resolve("aegis-security.log") : null, clock);
             State s = new State(throttle, trusted, log);
             state = s;
             return s;

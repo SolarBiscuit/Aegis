@@ -61,6 +61,12 @@ public final class ConnectionThrottle {
         this.nextSweep = clock.getAsLong() + windowMillis;
     }
 
+    /** Milliseconds from 0 up. Unlike the time of day, they do not jump when somebody sets the PC's clock (0.8.4). */
+    static LongSupplier clock() {
+        long start = System.nanoTime();
+        return () -> (System.nanoTime() - start) / 1_000_000;
+    }
+
     /**
      * The answer to a new connection. An allowed one counts as pending, on the entry it was counted on, until
      * {@link #leftPending} (its address may be counted on another entry by then).

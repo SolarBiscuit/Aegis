@@ -19,6 +19,9 @@ import io.netty.handler.codec.MessageToByteEncoder;
  * {@link Headroom}, so they are not copied at all.
  */
 public class AegisCompressEncoder extends MessageToByteEncoder<ByteBuf> {
+    /** Less than this is not worth a copy. */
+    private static final int MIN_UNUSED = 1024;
+
     private final SharedCompressor compressor;
     /** Volatile: setupCompression may change it from outside the event loop. */
     private volatile int threshold;
@@ -53,6 +56,11 @@ public class AegisCompressEncoder extends MessageToByteEncoder<ByteBuf> {
             c.deflate(source, out);
         } finally {
             source.release();
+        }
+        // It may wait a long time for a slow client, and SlowReaderGuard counts what is in a buffer, not how large it is.
+        int unused = out.writableBytes();
+        if (unused >= MIN_UNUSED && unused >= out.writerIndex()) {
+            out.capacity(out.writerIndex());
         }
     }
 

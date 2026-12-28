@@ -1,5 +1,16 @@
 ## Before each jar rebuild: bump mod_version in gradle.properties (+0.0.1 per change, +0.1.0 when a change adds/removes 500+ lines, +1.0.0 only on request) and prepend an entry here.
 
+Aegis 1.20.1-0.8.4
+2026-12-27
+
+Two gaps in the connection protection, both found while writing aegis-netty. No config changes.
+- Compressed packets that wait for a slow client no longer hold more memory than the slow-reader guard counts (architecture A15). The buffer for a compressed packet starts large enough for the worst case and kept that size until it was sent: 20 kB of test data became 6.0 kB and held 20.0 kB. A client that counted as 64 MiB could hold about 220 MiB. The unused part is now given back when it is at least 1,024 bytes and at least half of the buffer. The bytes on the wire are the same. Test: aPacketThatWaitsKeepsLittleUnusedMemory (failed before the fix).
+- Setting the PC's clock no longer changes bans, connection limits or the security log (architecture A16). They counted with the time of day: set back an hour, a ban lasted an hour longer, and the log said nothing about an address for that hour. They now use a clock that only runs forward. The time printed in log lines is still the time of day, so fail2ban sees no difference. Test: nothingIsCountedWithTheTimeOfDay (failed before the fix).
+
+Cost: a compressed packet that gives memory back is copied once more into a smaller buffer. That took about 0.3 µs per packet in aegis-netty; it has not been measured in Aegis yet.
+
+For developers: CipherBench compares the OpenSSL cipher (pipeline.encryption, off by default) with vanilla's. On a Ryzen 5 5600X with Java 17, 21 and 25 the two are equally fast: OpenSSL is 0.93 to 1.04 times as fast. Nothing about the setting has changed.
+
 Aegis 1.20.1-0.8.3
 2026-12-24
 

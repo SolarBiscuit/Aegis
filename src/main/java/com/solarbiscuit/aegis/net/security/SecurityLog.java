@@ -60,7 +60,7 @@ public final class SecurityLog {
     private volatile Thread writer;
     private volatile boolean hintShown;
 
-    /** {@code file} null = console only. */
+    /** {@code file} null = console only. {@code clock}: only for the rate limit; the lines carry the time of day. */
     public SecurityLog(Path file, LongSupplier clock) {
         this(file, clock, MAX_KEYS);
     }
