@@ -1,5 +1,18 @@
 ## Before each jar rebuild: bump mod_version in gradle.properties (+0.0.1 per change, +0.1.0 when a change adds/removes 500+ lines, +1.0.0 only on request) and prepend an entry here.
 
+Aegis 1.20.1-0.11.0
+2026-12-30
+
+New: /aegis stats, for operators. It shows what a server sends and receives, which nobody could see before. Over 500 new lines, hence 0.11.0. What is sent does not change.
+- /aegis stats: packets and bytes in both directions, before and after compression, the time for compressing, how much is waiting to be sent, and how much one client sends per second.
+- /aegis stats sent, received: the ten kinds of packets with the most bytes. channels: the same for mods' packets, by channel. blockentities: the block entities in sent chunks, with the largest of each kind. players: waiting data, traffic and ping of each player. reset: start again at 0.
+- On by default; diagnostics.stats=false turns it off. Nothing is written to disk or sent anywhere. A client counts nothing, and neither does singleplayer without LAN guests.
+- Cost, on a Ryzen 5 5600X: 3 ns for a sent packet and 2 to 5 ns for a received one. With a mix of small and chunk-sized packets that is 0.1 to 0.2 % (Java 17) and 0.5 to 0.7 % (Java 25) of the time in the packet handlers. For the smallest packets alone it is 1 to 3.5 %.
+- Checked with 46 logins against a client that counts by itself: the packets and bytes that it sent agree. The server counts up to 1 % more packets than arrive, because some are still on their way when a client leaves.
+- Next to Krypton or Packet Fixer the bytes on the wire and the time for compressing are not known, because their handlers do that part. Everything else is counted.
+- The time for compressing is time on the clock. If there are more busy threads than processor cores, it looks longer than the work was.
+- The comment of pipeline.fastVarInt in the config said that sizes come from a table and are 10x faster. Since 0.10.0 they are calculated, about 4x faster than vanilla.
+
 Aegis 1.20.1-0.10.0
 2026-12-29
 

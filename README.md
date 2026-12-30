@@ -79,6 +79,7 @@ All of this applies to real network connections only, never to singleplayer's in
 
 ### Compatibility
 
+- **Statistics.** `/aegis stats` (op) shows what the server sends and receives: which kinds of packets, mod channels and block entities take the most bytes, how long compressing takes, how much is waiting for each player and how much each client sends. On by default, `diagnostics.stats=false` turns it off. Nothing is written to disk or sent anywhere.
 - Modules that overlap with Krypton Reforged / Reno, Packet Fixer, Connectivity, VMP or Immersive Portals disable themselves when those mods are present. `/aegis` (op) lists active modules, the compression backend, live compressors (these should fall back once players disconnect), limits and notes.
 - Tested on the All the Mods 9, Better MC 4 and Valhelsia 6 server packs and the RatPack 2.9 server, on Java 17 and 25.
 
@@ -94,9 +95,10 @@ Figures are from PipelineBench, the project's microbenchmark: 20,000 packets, mi
 
 | Area | Result |
 |---|---|
-| Compression | libdeflate vs vanilla, Linux, Java 17 and 25: encoder 4.9x, decoder 2.0x. Windows, Java 25, measured before 0.9.0: 4.96x and 2.09x. Output is 0.4 % smaller than `java.util.zip` at level 6 |
+| Compression | libdeflate vs vanilla, Linux, Java 17 and 25: encoder 4.9x, decoder 2.0x. Windows, Java 17 and 25 (0.10.0): 5.4x and 2.1x. Output is 0.4 % smaller than `java.util.zip` at level 6 |
 | Framing | Frame decoder 4.2x (Java 25) and 1.7x (Java 17). Length prepender 1.8-2x (Windows, Java 17). VarInt size about 4x (Linux, 0.10.0) |
 | Flushing | One flush per connection per tick instead of one per packet. Cost: one volatile read per connection per tick |
+| Statistics | `/aegis stats` costs 3 ns per sent packet and 2 to 5 ns per received one: 0.1 to 0.7 % with this mix, 1 to 3.5 % for the smallest packets alone (Linux, 0.11.0) |
 | Overhead | `VarInts.write` is about 1 ns per packet slower than vanilla's; it is used only for Aegis's own length prefix |
 | Server tick | No improvement measured. All the Mods 9, single one-minute run per setup: median 14.7 ms (shipped, with Packet Fixer) vs 14.9 ms (Aegis in its place); p95 32.1 ms vs 38.0 ms. With one run each, treat these as noise |
 | Pre-auth frame limit | A STATUS connection announcing a 200 MiB frame stayed open 15 s or longer under Packet Fixer. Aegis closes it in about 3 ms |
@@ -114,8 +116,8 @@ Figures are from PipelineBench, the project's microbenchmark: 20,000 packets, mi
 | 0.7.x | 0.7.0: flush batching that keeps working while a Netty thread is behind. 0.7.1: packet headers written in place, no copy |
 | 0.8.x | 0.8.0: throttle under large floods: one IPv6 /48 cannot fill the table, cleanup in small steps. 0.8.1: a quota for "unlimited" NBT from clients. 0.8.2: slow-reader guard. 0.8.3: packet headers are never written into a mod's own array. 0.8.4: waiting packets give unused memory back; bans and limits no longer follow the PC's clock |
 | 0.9.x | [aegis-deflate](https://github.com/SolarBiscuit/aegis-deflate), a library of its own, replaces velocity-native: the same native compression on every platform, Windows on Java 17 and 21 included. The optional OpenSSL cipher is gone: 0.93 to 1.04 times the speed of vanilla's. 0.9.1: aegis-deflate 0.1.0-dev.8 |
-| 0.10.0 (current) | [aegis-netty](https://github.com/SolarBiscuit/aegis-netty), a second library of its own, holds the parts of the pipeline and connection hardening that do not depend on Minecraft. Same bytes on the wire, one compressor per network thread, and floods are refused earlier |
-| Next: phase 0 | Instrumentation: per-packet-type byte and compression counters, outbound queue high-water, `/aegis stats` |
+| 0.10.0 | [aegis-netty](https://github.com/SolarBiscuit/aegis-netty), a second library of its own, holds the parts of the pipeline and connection hardening that do not depend on Minecraft. Same bytes on the wire, one compressor per network thread, and floods are refused earlier |
+| 0.11.0 (current) | `/aegis stats`: bytes and compression time per kind of packet, mod channel and block entity, data waiting to be sent, and what each client sends per second. The later phases need these numbers |
 | Next: phase 1 | Backpressure-aware chunk pacing (nearest first, 3×3 never deferred)† |
 | Next: phase 2 | Compress repeated content once: broadcast and shared chunk packets, identical join payloads (recipes, tags, registries)† |
 | Next: phase 3 | Serverbound packet-rate limiter, with limits set from phase 0 data |
@@ -168,4 +170,4 @@ Aegis is an independent project, not affiliated with or endorsed by Mojang Studi
 
 ## Issues
 
-[Aegis issue tracker](https://github.com/SolarBiscuit/AegisNetworking/issues). Include the Aegis and Java versions, the other networking mods installed, `latest.log` and the output of `/aegis`.
+[Aegis issue tracker](https://github.com/SolarBiscuit/AegisNetworking/issues). Include the Aegis and Java versions, the other networking mods installed, `latest.log` and the output of `/aegis`. For lag or high traffic, also `/aegis stats` and `/aegis stats sent`.

@@ -149,7 +149,7 @@ public final class WireCheck {
                         continue;
                     }
                     for (boolean zeroCopy : new boolean[] {true, false}) {
-                        AegisLengthPrepender prepender = new AegisLengthPrepender(PacketFlow.CLIENTBOUND, zeroCopy);
+                        AegisLengthPrepender prepender = Handlers.counting(new AegisLengthPrepender(PacketFlow.CLIENTBOUND, zeroCopy));
                         EmbeddedChannel ch = threshold < 0 ? channel(prepender) : channel(prepender, Handlers.encoder(nativeCode, level, threshold));
                         MessageDigest digest = digest();
                         int n = 0;
@@ -213,7 +213,7 @@ public final class WireCheck {
         };
         ch.config().setAllocator(ALLOC);
         ch.attr(Connection.ATTRIBUTE_PROTOCOL).set(state);
-        ch.pipeline().addLast(new AegisFrameDecoder(receiving));
+        ch.pipeline().addLast(Handlers.counting(new AegisFrameDecoder(receiving)));
         if (threshold >= 0) {
             ch.pipeline().addLast(Handlers.decoder(nativeCode, receiving, threshold, receiving == PacketFlow.SERVERBOUND));
         }

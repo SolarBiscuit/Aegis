@@ -78,6 +78,8 @@ public final class AegisConfig {
     public static int slowReaderStallSeconds;
     public static String trustedAddresses;
     public static boolean blockLog;
+    // --- diagnostics ---
+    public static boolean stats;
 
     private AegisConfig() {
     }
@@ -123,7 +125,7 @@ public final class AegisConfig {
         natives = bool(props, "pipeline.natives", true,
                 "Allow the bundled native compression library (aegis-deflate with libdeflate). false = always use java.util.zip.");
         fastVarInt = bool(props, "pipeline.fastVarInt", true,
-                "VarInt size lookup table (about 10x faster than vanilla's loop; used for every packet and frame length).");
+                "Calculate the size of a VarInt without a loop (about 4x faster than vanilla; used for every packet and frame length).");
 
         section("Memory leak fixes");
         heapCopyPayloads = bool(props, "leaks.heapCopyCustomPayloads", true,
@@ -194,6 +196,10 @@ public final class AegisConfig {
                 "Comma-separated addresses or CIDR blocks that are never limited or banned, e.g. 203.0.113.7, 10.0.0.0/8, 2001:db8::/32. Add your proxy or load balancer here if every player comes from its address.");
         blockLog = bool(props, "security.blockLog", false,
                 "Also write refused connections and offences to logs/aegis-security.log in a fixed format that fail2ban or CrowdSec can read (at most one line per address and reason every 10 s). Do not use behind a proxy: the address would be the proxy's.");
+
+        section("Diagnostics");
+        stats = bool(props, "diagnostics.stats", true,
+                "Count packets and bytes for /aegis stats: by kind of packet, mod channel and block entity, with the time for compressing, what waits to be sent and how much each client sends. Server only; nothing is written to disk or sent anywhere.");
 
         write(file);
     }

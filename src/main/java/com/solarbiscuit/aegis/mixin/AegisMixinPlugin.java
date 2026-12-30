@@ -43,7 +43,7 @@ public class AegisMixinPlugin implements IMixinConfigPlugin {
         String pkg = name.substring(0, name.indexOf('.'));
         return switch (pkg) {
             case "access" -> true;
-            case "frame" -> name.startsWith("frame.PacketEncoderHeadroom") ? Features.PREPENDER : Features.FRAME_DECODER || Features.PREPENDER;
+            case "frame" -> name.startsWith("frame.PacketEncoderHeadroom") ? Features.PREPENDER : Features.framingIsOurs();
             case "compression" -> Features.COMPRESSION;
             case "varint" -> Features.FAST_VARINT;
             case "leaks" -> name.startsWith("leaks.LegacyQuery") ? Features.LEGACY_QUERY_FIX : Features.HEAP_COPY_PAYLOADS;
@@ -52,6 +52,7 @@ public class AegisMixinPlugin implements IMixinConfigPlugin {
             case "tracking" -> name.startsWith("tracking.ChunkMapEntityLookup") ? Features.CHUNK_ENTITY_LOOKUP : Features.TRACKER_FILTER;
             case "limits" -> name.startsWith("limits.PacketEncoderLimit") ? Features.OUTBOUND_PACKET_LIMIT : Features.LIMITS;
             case "timeouts" -> Features.TIMEOUTS;
+            case "stats" -> Features.STATS;
             case "login" -> Features.LOGIN_COMPRESSION_ORDER;
             case "security" -> name.startsWith("security.HandshakeTimeout") ? Features.HANDSHAKE_TIMEOUT
                     : name.startsWith("security.SlowReader") ? Features.SLOW_READER_GUARD : Features.CONNECTION_THROTTLE;

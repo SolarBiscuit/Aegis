@@ -1,5 +1,7 @@
 package com.solarbiscuit.aegis.net;
 
+import com.solarbiscuit.aegis.net.stats.ConnectionStats;
+
 import io.github.solarbiscuit.aegis.netty.codec.FrameWriter;
 import io.github.solarbiscuit.aegis.netty.codec.SizeLimits;
 import io.github.solarbiscuit.aegis.netty.codec.VarInts;
@@ -15,10 +17,12 @@ import net.minecraft.network.protocol.PacketFlow;
  * checks elsewhere keep working. With {@code pipeline.zeroCopyPrepender=false} it copies each packet like vanilla, but still
  * allows frames up to the limit of the direction (vanilla: "unable to fit X into 3").
  */
-public class AegisLengthPrepender extends Varint21LengthFieldPrepender {
+public class AegisLengthPrepender extends Varint21LengthFieldPrepender implements ConnectionStats.User {
     private final SizeLimits limits;
     /** Null: copy. */
     private final FrameWriter writer;
+    /** Null if nothing is counted. */
+    private ConnectionStats stats;
 
     public AegisLengthPrepender(PacketFlow sending, boolean zeroCopy) {
         this.limits = Limits.outbound(sending);
@@ -26,7 +30,15 @@ public class AegisLengthPrepender extends Varint21LengthFieldPrepender {
     }
 
     @Override
+    public void aegis$count(ConnectionStats stats) {
+        this.stats = stats;
+    }
+
+    @Override
     public void write(ChannelHandlerContext ctx, Object msg, ChannelPromise promise) throws Exception {
+        if (this.stats != null && msg instanceof ByteBuf packet) {
+            this.stats.framed(packet.readableBytes());
+        }
         if (this.writer != null && msg instanceof ByteBuf packet) {
             this.writer.write(ctx, packet, promise);
         } else {

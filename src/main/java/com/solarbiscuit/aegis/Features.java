@@ -29,6 +29,7 @@ public final class Features {
     /** Independent of the throttle, like the handshake timeout. */
     public static final boolean SLOW_READER_GUARD;
     public static final boolean BLOCK_LOG;
+    public static final boolean STATS;
     /** Whether offences are looked at at all (console log, bans, block log). */
     public static final boolean SECURITY_LOG_ANY;
 
@@ -57,6 +58,7 @@ public final class Features {
         HANDSHAKE_TIMEOUT = AegisConfig.handshakeTimeoutSeconds > 0;
         SLOW_READER_GUARD = AegisConfig.slowReaderGuard;
         BLOCK_LOG = AegisConfig.blockLog && !ModCompat.PROXY_FORWARDING;
+        STATS = AegisConfig.stats;
         SECURITY_LOG_ANY = CONNECTION_THROTTLE || BLOCK_LOG;
     }
 
@@ -64,6 +66,11 @@ public final class Features {
     }
 
     public static void init() {
+    }
+
+    /** Whether outgoing packets get their length from Aegis's handler: the frame mixin applies if either of its two parts is on. */
+    public static boolean framingIsOurs() {
+        return FRAME_DECODER || PREPENDER;
     }
 
     public static String describe() {
@@ -88,6 +95,7 @@ public final class Features {
         flag(sb, "handshakeTimeout", Features.HANDSHAKE_TIMEOUT);
         flag(sb, "slowReaderGuard", Features.SLOW_READER_GUARD);
         flag(sb, "blockLog", Features.BLOCK_LOG);
+        flag(sb, "stats", Features.STATS);
         return sb.toString();
     }
 

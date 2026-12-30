@@ -3,6 +3,7 @@ package com.solarbiscuit.aegis.net;
 import java.lang.reflect.Constructor;
 
 import com.solarbiscuit.aegis.net.security.Security;
+import com.solarbiscuit.aegis.net.stats.ConnectionStats;
 
 import io.github.solarbiscuit.aegis.deflate.Deflate;
 import io.github.solarbiscuit.aegis.deflate.DeflateBackend;
@@ -18,6 +19,8 @@ final class Handlers {
     private static final Constructor<?> ENCODER = SHARED == null ? null : old("AegisCompressEncoder", SHARED.getDeclaringClass(), int.class);
     private static final Constructor<?> DECODER = SHARED == null ? null : old("AegisCompressDecoder", SHARED.getDeclaringClass(), PacketFlow.class, int.class, boolean.class);
 
+    private static final boolean COUNTS = present("com.solarbiscuit.aegis.net.stats.ConnectionStats"); // since 0.11.0
+
     private Handlers() {
     }
 
@@ -32,7 +35,29 @@ final class Handlers {
     }
 
     static String version() {
-        return SHARED == null ? "aegis-netty" : "Aegis's own handlers (up to 0.9.1)";
+        return COUNTS ? "aegis-netty, with counters" : SHARED == null ? "aegis-netty" : "Aegis's own handlers (up to 0.9.1)";
+    }
+
+    private static boolean present(String name) {
+        try {
+            return Class.forName(name) != null;
+        } catch (ClassNotFoundException e) {
+            return false;
+        }
+    }
+
+    /** Lets a framing handler count, as on a server, if this Aegis can. */
+    static <T extends ChannelHandler> T counting(T framing) {
+        if (COUNTS) {
+            Counting.start(framing);
+        }
+        return framing;
+    }
+
+    private static final class Counting {
+        static void start(ChannelHandler framing) {
+            ((ConnectionStats.User) framing).aegis$count(new ConnectionStats());
+        }
     }
 
     private static Object shared(boolean nativeCode, int level) throws ReflectiveOperationException {
