@@ -112,7 +112,7 @@ Figures are from PipelineBench, the project's microbenchmark: 20,000 packets, mi
 | 0.6.x | 0.6.0: audit fixes: chunk entity packets in vanilla order, native context counters in `/aegis`, constant-time security log and throttle sweep under floods, RST for refused connections, leak and race fixes; tested on Java 17, 21 and 25. 0.6.1: handshake timeout, separate NBT quota for client packets |
 | 0.7.x | 0.7.0: flush batching that keeps working while a Netty thread is behind. 0.7.1: packet headers written in place, no copy |
 | 0.8.x | 0.8.0: throttle under large floods: one IPv6 /48 cannot fill the table, cleanup in small steps. 0.8.1: a quota for "unlimited" NBT from clients. 0.8.2: slow-reader guard. 0.8.3: packet headers are never written into a mod's own array. 0.8.4: waiting packets give unused memory back; bans and limits no longer follow the PC's clock |
-| 0.9.0 (current) | [aegis-deflate](https://github.com/SolarBiscuit/aegis-deflate), a library of its own, replaces velocity-native: the same native compression on every platform, Windows on Java 17 and 21 included. The optional OpenSSL cipher is gone: 0.93 to 1.04 times the speed of vanilla's |
+| 0.9.x (current) | [aegis-deflate](https://github.com/SolarBiscuit/aegis-deflate), a library of its own, replaces velocity-native: the same native compression on every platform, Windows on Java 17 and 21 included. The optional OpenSSL cipher is gone: 0.93 to 1.04 times the speed of vanilla's. 0.9.1: aegis-deflate 0.1.0-dev.8 |
 | Next: aegis-netty | A library of its own (separate repo): the parts of the pipeline and connection hardening that do not depend on Minecraft |
 | Next: phase 0 | Instrumentation: per-packet-type byte and compression counters, outbound queue high-water, `/aegis stats` |
 | Next: phase 1 | Backpressure-aware chunk pacing (nearest first, 3×3 never deferred)† |
@@ -159,7 +159,7 @@ Derived or bundled components. Licence texts are in [`licenses/`](licenses/) and
 | Krypton | Andrew Steinborn and contributors | LGPL-3.0 | Derived code |
 | VMP | ishland | MIT | Derived code |
 | Packet Fixer | TonimatasDEV | MIT | Derived code |
-| aegis-deflate 0.1.0-dev.6 | SolarBiscuit | MIT | Bundled unmodified (jar-in-jar) |
+| aegis-deflate 0.1.0-dev.8 | SolarBiscuit | MIT | Bundled unmodified (jar-in-jar) |
 | libdeflate 1.27 | Eric Biggers, Google LLC | MIT | Compiled into aegis-deflate's native files |
 
 Aegis is an independent project, not affiliated with or endorsed by Mojang Studios, Microsoft, Minecraft Forge, or the authors above.

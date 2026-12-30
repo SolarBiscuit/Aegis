@@ -3,6 +3,15 @@
 Commit messages per built version, newest first. Since 2026-12-23 releases are committed locally as they are finished and
 pushed when they are tested.
 
+## 0.9.1 (2026-12-29)
+
+```
+0.9.1: aegis-deflate 0.1.0-dev.8
+
+Refuses overlapping input and output, and only loads its library on Windows
+from a folder that other users cannot write to. Aegis's own code is unchanged.
+```
+
 ## 0.9.0 (2026-12-28)
 
 ```

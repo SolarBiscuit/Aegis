@@ -1,5 +1,13 @@
 ## Before each jar rebuild: bump mod_version in gradle.properties (+0.0.1 per change, +0.1.0 when a change adds/removes 500+ lines, +1.0.0 only on request) and prepend an entry here.
 
+Aegis 1.20.1-0.9.1
+2026-12-29
+
+Takes aegis-deflate 0.1.0-dev.8, in place of dev.6. Aegis's own code is unchanged, and so are the config and the packets on the wire.
+- A packet can no longer be compressed into its own memory without anyone noticing: the library refuses input and output that overlap.
+- On Windows, a folder set with -Daegis.deflate.dir is only used if other users of the PC cannot write to it, as on Linux and macOS before. If it is not used, /aegis and the start log say why.
+- On Windows systems without the LOCALAPPDATA variable, as for some services, every start left one more copy of the library in the temporary folder. It now goes to the user's own folder.
+
 Aegis 1.20.1-0.9.0
 2026-12-28
 
