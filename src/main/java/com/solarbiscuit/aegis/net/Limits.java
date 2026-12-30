@@ -3,6 +3,7 @@ package com.solarbiscuit.aegis.net;
 import com.solarbiscuit.aegis.Features;
 import com.solarbiscuit.aegis.config.AegisConfig;
 
+import io.github.solarbiscuit.aegis.netty.codec.SizeLimits;
 import io.netty.channel.Channel;
 import net.minecraft.nbt.NbtAccounter;
 import net.minecraft.network.Connection;
@@ -27,12 +28,6 @@ public final class Limits {
     private static final long VANILLA_NBT_QUOTA = 2097152L;
     /** Vanilla CompressionDecoder.MAXIMUM_UNCOMPRESSED_LENGTH. */
     public static final int VANILLA_MAX_UNCOMPRESSED = 8 * 1024 * 1024;
-    /**
-     * Upper bound of the deflate expansion ratio (a stream of repeated bytes inflates ~1032x). A packet claiming a
-     * larger decompressed size than this allows is malformed or a decompression bomb, and is rejected before anything
-     * is allocated.
-     */
-    public static final long MAX_DEFLATE_RATIO = 1032;
 
     private Limits() {
     }
@@ -67,6 +62,50 @@ public final class Limits {
             return Math.max(VANILLA_MAX_UNCOMPRESSED, clientbound());
         }
         return isPlay(channel) ? Math.max(VANILLA_MAX_UNCOMPRESSED, serverboundPlay()) : VANILLA_MAX_UNCOMPRESSED;
+    }
+
+    /** The limits above for aegis-netty, for a pipeline that receives {@code receiving} packets. */
+    public static SizeLimits inbound(PacketFlow receiving) {
+        return new SizeLimits() {
+            @Override
+            public int maxFrame(Channel channel) {
+                return maxInboundFrame(receiving, channel);
+            }
+
+            @Override
+            public int maxPacket(Channel channel) {
+                return maxInboundUncompressed(receiving, channel);
+            }
+
+            @Override
+            public String note(Channel channel) {
+                return receiving == PacketFlow.CLIENTBOUND || isPlay(channel) ? setting(receiving) : ""; // before login no setting changes it
+            }
+        };
+    }
+
+    /** The limits for what is sent in direction {@code sending}. */
+    public static SizeLimits outbound(PacketFlow sending) {
+        return new SizeLimits() {
+            @Override
+            public int maxFrame(Channel channel) {
+                return maxOutboundFrame(sending);
+            }
+
+            @Override
+            public int maxPacket(Channel channel) {
+                return maxOutbound(sending);
+            }
+
+            @Override
+            public String note(Channel channel) {
+                return setting(sending);
+            }
+        };
+    }
+
+    private static String setting(PacketFlow direction) {
+        return " (Aegis limits." + (!Features.LIMITS ? "enabled" : direction == PacketFlow.CLIENTBOUND ? "clientboundMaxPacketSize" : "serverboundMaxPacketSize") + ")";
     }
 
     /** Largest packet that may be sent in direction {@code sending}. */

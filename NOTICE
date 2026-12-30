@@ -9,8 +9,7 @@ Aegis contains code derived from, or bundles, the following works. Their license
 
 - Krypton (https://github.com/astei/krypton), Copyright (C) Andrew Steinborn and contributors.
   GNU Lesser General Public License v3.0 (licenses/LICENSE-Krypton-LGPL-3.0.txt).
-  Used: frame decoder design, compression/encryption handlers, flush consolidation idea, chunk entity lookup,
-  VarInt size table, legacy query fix, custom payload heap copy.
+  Used: chunk entity lookup, legacy query fix, custom payload heap copy, flush consolidation idea.
 
 - VMP - Very Many Players (https://github.com/RelativityMC/VMP-fabric), Copyright (c) 2021-2023 ishland.
   MIT License (licenses/LICENSE-VMP-MIT.txt).
@@ -24,8 +23,11 @@ Aegis contains code derived from, or bundles, the following works. Their license
   Bundled unmodified in META-INF/jarjar/, with its licence and the notices of what its native files contain (libdeflate, and
   start-up code of MinGW-w64 and Zig) in META-INF/ of that jar.
 
+- aegis-netty (https://github.com/SolarBiscuit/aegis-netty), Copyright (c) 2026 SolarBiscuit. MIT License.
+  Bundled unmodified in META-INF/jarjar/, with its licence in META-INF/ of that jar.
+
 - libdeflate 1.27 (https://github.com/ebiggers/libdeflate), Copyright 2016 Eric Biggers, Copyright 2024 Google LLC.
   MIT License (licenses/LICENSE-libdeflate-MIT.txt). Compiled into the native files of aegis-deflate.
 
-Up to 0.8.x, Aegis also bundled velocity-native (GPL-3.0). The compression handlers still follow Velocity's design, by way of
-Krypton.
+Up to 0.8.x, Aegis also bundled velocity-native (GPL-3.0). Up to 0.9.x, its frame decoder, compression handlers and VarInt size
+table were derived from Krypton and, through it, from Velocity. aegis-netty is written from the protocol and Netty's documentation.

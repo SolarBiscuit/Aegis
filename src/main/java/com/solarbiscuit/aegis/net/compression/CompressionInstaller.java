@@ -2,23 +2,20 @@ package com.solarbiscuit.aegis.net.compression;
 
 import java.util.function.Consumer;
 
-import io.github.solarbiscuit.aegis.deflate.DeflateBackend;
+import com.solarbiscuit.aegis.net.Limits;
+import com.solarbiscuit.aegis.net.security.Security;
+
+import io.github.solarbiscuit.aegis.netty.compression.CompressionDecoder;
+import io.github.solarbiscuit.aegis.netty.compression.CompressionEncoder;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelHandler;
 import io.netty.channel.ChannelPipeline;
-import net.minecraft.network.CompressionDecoder;
-import net.minecraft.network.CompressionEncoder;
 import net.minecraft.network.protocol.PacketFlow;
 
 /**
- * Puts Aegis's compression handlers in a pipeline (Connection.setupCompression). Unlike Krypton this never casts
- * whatever sits under "compress"/"decompress": vanilla handlers are replaced, Aegis's handlers get the new threshold,
- * and a handler from another mod makes the caller fall back to vanilla's code.
- * <p>
- * The new compressor's native memory is freed when the last handler using it is removed. Nothing is installed on a
- * closed channel (vanilla's compression listener also runs when the write failed because the connection closed): its
- * pipeline may already be torn down, so a handler added now would never be removed and its native compressor never
- * freed. If installing throws half-way, the compressor's unattached uses are released before the exception goes on.
+ * Puts aegis-netty's compression handlers in a pipeline (Connection.setupCompression). Never casts whatever sits under
+ * "compress"/"decompress": vanilla handlers are replaced, aegis-netty's handlers get the new threshold, and a handler from another
+ * mod makes the caller fall back to vanilla's code.
  */
 public final class CompressionInstaller {
     private CompressionInstaller() {
@@ -28,14 +25,15 @@ public final class CompressionInstaller {
      * Returns false if another mod's handler is in the way (the caller then lets vanilla's code run), true if handled.
      * {@code endVanilla} is called for every vanilla handler that was replaced, to free its zlib state right away.
      */
-    public static boolean install(Channel channel, PacketFlow receiving, int threshold, boolean validate,
-            DeflateBackend backend, int level, Consumer<ChannelHandler> endVanilla) {
+    public static boolean install(Channel channel, PacketFlow receiving, int threshold, boolean validate, boolean nativeCode, int level,
+            Consumer<ChannelHandler> endVanilla) {
         ChannelPipeline pipeline = channel.pipeline();
         ChannelHandler decoder = pipeline.get("decompress");
         ChannelHandler encoder = pipeline.get("compress");
         if (!known(decoder) || !known(encoder)) {
             return false;
         }
+
         if (threshold < 0) {
             if (decoder != null) {
                 pipeline.remove("decompress");
@@ -46,53 +44,35 @@ public final class CompressionInstaller {
             return true;
         }
         if (!channel.isOpen() || !channel.isRegistered()) {
-            return true;
+            return true; // vanilla's compression listener also runs when the write failed because the connection closed
         }
 
-        boolean newDecoder = !(decoder instanceof AegisCompressDecoder);
-        boolean newEncoder = !(encoder instanceof AegisCompressEncoder);
-        int unattached = (newDecoder ? 1 : 0) + (newEncoder ? 1 : 0);
-        SharedCompressor shared = unattached > 0 ? new SharedCompressor(backend, level, unattached) : null;
-        try {
-            if (newDecoder) {
-                AegisCompressDecoder replacement = new AegisCompressDecoder(shared, receiving, threshold, validate);
-                if (decoder != null) {
-                    pipeline.replace("decompress", "decompress", replacement);
-                } else {
-                    pipeline.addBefore("decoder", "decompress", replacement);
-                }
-                unattached--;
-                if (decoder instanceof CompressionDecoder) {
-                    endVanilla.accept(decoder);
-                }
-            } else {
-                ((AegisCompressDecoder) decoder).setThreshold(threshold, validate);
-            }
-
-            if (newEncoder) {
-                AegisCompressEncoder replacement = new AegisCompressEncoder(shared, threshold);
-                if (encoder != null) {
-                    pipeline.replace("compress", "compress", replacement);
-                } else {
-                    pipeline.addBefore("encoder", "compress", replacement);
-                }
-                unattached--;
-                if (encoder instanceof CompressionEncoder) {
-                    endVanilla.accept(encoder);
-                }
-            } else {
-                ((AegisCompressEncoder) encoder).setThreshold(threshold);
-            }
-        } finally {
-            for (; unattached > 0; unattached--) {
-                shared.release();
-            }
+        if (decoder instanceof CompressionDecoder ours) {
+            ours.setThreshold(threshold, validate);
+        } else {
+            put(pipeline, "decompress", "decoder", decoder,
+                    new CompressionDecoder(Limits.inbound(receiving), Security.listener(receiving), threshold, validate, nativeCode), endVanilla);
+        }
+        if (encoder instanceof CompressionEncoder ours) {
+            ours.setThreshold(threshold);
+        } else {
+            put(pipeline, "compress", "encoder", encoder, new CompressionEncoder(level, threshold, nativeCode), endVanilla);
         }
         return true;
     }
 
+    private static void put(ChannelPipeline pipeline, String name, String before, ChannelHandler vanilla, ChannelHandler ours, Consumer<ChannelHandler> endVanilla) {
+        if (vanilla == null) {
+            pipeline.addBefore(before, name, ours);
+        } else {
+            pipeline.replace(name, name, ours);
+            endVanilla.accept(vanilla);
+        }
+    }
+
     private static boolean known(ChannelHandler handler) {
-        return handler == null || handler instanceof AegisCompressDecoder || handler instanceof AegisCompressEncoder
-                || handler.getClass() == CompressionDecoder.class || handler.getClass() == CompressionEncoder.class;
+        return handler == null || handler instanceof CompressionDecoder || handler instanceof CompressionEncoder
+                || handler.getClass() == net.minecraft.network.CompressionDecoder.class
+                || handler.getClass() == net.minecraft.network.CompressionEncoder.class;
     }
 }

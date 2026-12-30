@@ -18,12 +18,15 @@ plugins {
 
 rootProject.name = 'aegis'
 
-// aegis-deflate is not released yet, so it is built from its repo next to this one: https://github.com/SolarBiscuit/aegis-deflate
-// Another place: -PaegisDeflate=<folder>. Its native libraries come from its own native/build.py; without them it uses java.util.zip.
-def deflate = file(providers.gradleProperty('aegisDeflate').getOrElse('../aegis-deflate'))
-if (!new File(deflate, 'settings.gradle').isFile()) {
-    throw new GradleException("aegis-deflate is missing. Clone https://github.com/SolarBiscuit/aegis-deflate to $deflate, or set -PaegisDeflate=<folder>.")
-}
-includeBuild(deflate) {
-    name = 'aegis-deflate'
+// aegis-deflate and aegis-netty are not released yet, so they are built from their repos next to this one: https://github.com/SolarBiscuit/aegis-deflate and
+// https://github.com/SolarBiscuit/aegis-netty. Other places: -PaegisDeflate=<folder>, -PaegisNetty=<folder>. The native libraries come from aegis-deflate's own
+// native/build.py; without them it uses java.util.zip.
+[aegisDeflate: 'aegis-deflate', aegisNetty: 'aegis-netty'].each { property, repo ->
+    def folder = file(providers.gradleProperty(property).getOrElse("../$repo"))
+    if (!new File(folder, 'settings.gradle').isFile()) {
+        throw new GradleException("$repo is missing. Clone https://github.com/SolarBiscuit/$repo to $folder, or set -P$property=<folder>.")
+    }
+    includeBuild(folder) {
+        name = repo
+    }
 }

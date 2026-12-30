@@ -1,7 +1,7 @@
 package com.solarbiscuit.aegis.gametest;
 
 import com.solarbiscuit.aegis.Aegis;
-import com.solarbiscuit.aegis.net.Headroom;
+import io.github.solarbiscuit.aegis.netty.codec.Headroom;
 
 import io.netty.buffer.ByteBuf;
 import io.netty.channel.embedded.EmbeddedChannel;

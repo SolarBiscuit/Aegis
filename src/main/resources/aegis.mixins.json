@@ -37,6 +37,7 @@
     "login.ServerLoginCompressionOrderMixin",
     "security.ConnectionThrottleMixin",
     "security.HandshakeTimeoutMixin",
+    "security.ServerListenerMixin",
     "security.SlowReaderMixin",
     "timeouts.ConnectionReadTimeoutMixin",
     "timeouts.KeepAliveTimeoutMixin",

@@ -37,7 +37,8 @@ Items marked † are experimental. Each is benchmarked first, ships disabled, an
   | Other | `java.util.zip` |
 
   If the native library cannot be loaded, `java.util.zip` takes over, and the log and `/aegis` say why. `pipeline.natives=false` disables native code.
-- **VarInt size** from a lookup table. Per-packet allocation in the frame decoder and the compression handlers is 83-96 % lower than vanilla.
+- **One compressor per network thread**, shared by its connections and created on the first packet that needs it. Memory for compression no longer grows with the number of players beyond that.
+- **VarInt size** without a loop. Per-packet allocation in the frame decoder and the compression handlers is 83-96 % lower than vanilla.
 
 ### Flushing and the server tick
 
@@ -60,15 +61,15 @@ Items marked † are experimental. Each is benchmarked first, ships disabled, an
 - **Decompression.** Rejects a declared uncompressed length above what deflate can produce (compressed length x 1032) before allocating. Inflate output must equal the declared length. Streams with a preset dictionary (FDICT) are rejected.
 - **Timeouts.** Read timeout and login timeout default to 120 s. The read timeout applies from LOGIN onward on both sides. HANDSHAKE and STATUS keep vanilla's 30 s, so a dead server in the server list still times out as before. The keep-alive timeout defaults to 60 s, with keep-alives still sent every 15 s.
 - **Login compression ordering.** Vanilla enables compression only after the socket accepts the Set Compression packet, but writes Login Success immediately. On a busy socket Login Success could go out uncompressed, and the client disconnected with "Badly compressed packet". Compression is now enabled immediately after Set Compression is written.
-- **Compressor lifetime.** Fixes a leaked native compressor when the connection closes during compression setup, and frees the native memory of replaced deflaters immediately.
-- **Offences.** A client is only blamed for damaged data. An error on the server's side while decompressing, such as no memory left, closes the connection without a ban.
+- **Compressor lifetime.** A connection that closes during compression setup leaks nothing, and the native memory of replaced deflaters is freed immediately.
+- **Offences.** A client is only blamed for damaged data. An error on the server's side while decompressing, such as no memory left, closes the connection without a ban. After the first offence, the rest of what the connection sent is dropped.
 - **Buffer ownership.** Login queries and custom payloads are copied to heap buffers so the originals are released.
 
 ### Server security
 
 All of this applies to real network connections only, never to singleplayer's in-memory connection.
 
-- **Connection throttle.** Per source address: a token bucket of 10 new connections, refilled at 10 per 3 s, and at most 8 concurrent connections that have not reached PLAY. A connection over either limit is closed on accept, before any decoding. Loopback and `security.trustedAddresses` (addresses or CIDR) are exempt. IPv6 is keyed on /64; once 64 of them are tracked in one /48, the rest of that /48 shares one entry, so a single /48 cannot fill the table. The table is capped at 65,536 entries; beyond that new addresses pass unthrottled, which bounds memory during a flood.
+- **Connection throttle.** Per source address: a token bucket of 10 new connections, refilled at 10 per 3 s, and at most 8 concurrent connections that have not reached PLAY. A connection over either limit is closed on accept, before it gets a pipeline or a network thread of its own. Loopback and `security.trustedAddresses` (addresses or CIDR) are exempt. IPv6 is keyed on /64; once 64 of them are tracked in one /48, the rest of that /48 shares one entry, so a single /48 cannot fill the table. The table is capped at 65,536 entries; beyond that new addresses pass unthrottled, which bounds memory during a flood.
 - **Handshake timeout.** A connection that has not started logging in after 30 s (`security.handshakeTimeoutSeconds`) is closed. Vanilla's read timeout starts over with every byte, so a client sending one byte now and then could hold a socket forever. Works without the throttle, so also behind a proxy.
 - **Slow-reader guard.** Unsent data has no limit in vanilla. A connection with more than 64 MiB waiting is closed when not a single byte has left for 30 s, or at 256 MiB even if the client still reads (`security.slowReader*`). Never a ban. Works without the throttle.
 - **Offence bans.** A source address is refused for 60 s (`security.offenceBanSeconds`) after any of: malformed frame length, frame over the limit, impossible compressed header or declared size (decompression bomb), preset-dictionary stream. Conforming clients do not send these.
@@ -94,7 +95,7 @@ Figures are from PipelineBench, the project's microbenchmark: 20,000 packets, mi
 | Area | Result |
 |---|---|
 | Compression | libdeflate vs vanilla, Linux, Java 17 and 25: encoder 4.9x, decoder 2.0x. Windows, Java 25, measured before 0.9.0: 4.96x and 2.09x. Output is 0.4 % smaller than `java.util.zip` at level 6 |
-| Framing | Frame decoder 4.2x (Java 25) and 1.7x (Java 17). Length prepender 1.8-2x (Windows, Java 17). VarInt size about 10x |
+| Framing | Frame decoder 4.2x (Java 25) and 1.7x (Java 17). Length prepender 1.8-2x (Windows, Java 17). VarInt size about 4x (Linux, 0.10.0) |
 | Flushing | One flush per connection per tick instead of one per packet. Cost: one volatile read per connection per tick |
 | Overhead | `VarInts.write` is about 1 ns per packet slower than vanilla's; it is used only for Aegis's own length prefix |
 | Server tick | No improvement measured. All the Mods 9, single one-minute run per setup: median 14.7 ms (shipped, with Packet Fixer) vs 14.9 ms (Aegis in its place); p95 32.1 ms vs 38.0 ms. With one run each, treat these as noise |
@@ -112,14 +113,14 @@ Figures are from PipelineBench, the project's microbenchmark: 20,000 packets, mi
 | 0.6.x | 0.6.0: audit fixes: chunk entity packets in vanilla order, native context counters in `/aegis`, constant-time security log and throttle sweep under floods, RST for refused connections, leak and race fixes; tested on Java 17, 21 and 25. 0.6.1: handshake timeout, separate NBT quota for client packets |
 | 0.7.x | 0.7.0: flush batching that keeps working while a Netty thread is behind. 0.7.1: packet headers written in place, no copy |
 | 0.8.x | 0.8.0: throttle under large floods: one IPv6 /48 cannot fill the table, cleanup in small steps. 0.8.1: a quota for "unlimited" NBT from clients. 0.8.2: slow-reader guard. 0.8.3: packet headers are never written into a mod's own array. 0.8.4: waiting packets give unused memory back; bans and limits no longer follow the PC's clock |
-| 0.9.x (current) | [aegis-deflate](https://github.com/SolarBiscuit/aegis-deflate), a library of its own, replaces velocity-native: the same native compression on every platform, Windows on Java 17 and 21 included. The optional OpenSSL cipher is gone: 0.93 to 1.04 times the speed of vanilla's. 0.9.1: aegis-deflate 0.1.0-dev.8 |
-| Next: aegis-netty | A library of its own (separate repo): the parts of the pipeline and connection hardening that do not depend on Minecraft |
+| 0.9.x | [aegis-deflate](https://github.com/SolarBiscuit/aegis-deflate), a library of its own, replaces velocity-native: the same native compression on every platform, Windows on Java 17 and 21 included. The optional OpenSSL cipher is gone: 0.93 to 1.04 times the speed of vanilla's. 0.9.1: aegis-deflate 0.1.0-dev.8 |
+| 0.10.0 (current) | [aegis-netty](https://github.com/SolarBiscuit/aegis-netty), a second library of its own, holds the parts of the pipeline and connection hardening that do not depend on Minecraft. Same bytes on the wire, one compressor per network thread, and floods are refused earlier |
 | Next: phase 0 | Instrumentation: per-packet-type byte and compression counters, outbound queue high-water, `/aegis stats` |
 | Next: phase 1 | Backpressure-aware chunk pacing (nearest first, 3×3 never deferred)† |
 | Next: phase 2 | Compress repeated content once: broadcast and shared chunk packets, identical join payloads (recipes, tags, registries)† |
 | Next: phase 3 | Serverbound packet-rate limiter, with limits set from phase 0 data |
 | Next: phase 4 | Far-viewer entity update interval† (research) |
-| Next: E1, R1† | Compressor contexts shared per Netty thread (memory per connection → per thread, same bytes); vanilla-ordered spatial index for the entity tracker† (research) |
+| Next: R1† | Vanilla-ordered spatial index for the entity tracker† (research) |
 
 Each release has a measure-first gate. An item that fails it is dropped and recorded in the changelog. No dates are committed.
 
@@ -146,7 +147,7 @@ Not planned:
 ./gradlew build
 ```
 
-Requires JDK 17, and [aegis-deflate](https://github.com/SolarBiscuit/aegis-deflate) cloned next to this folder with its native files built (`native/build.py`). Without them the jar works, but only with `java.util.zip`. Output: `build/libs/aegis-1.20.1-<version>.jar`. `./gradlew test` runs the unit tests with Netty's leak detector at `paranoid`.
+Requires JDK 17, and [aegis-deflate](https://github.com/SolarBiscuit/aegis-deflate) and [aegis-netty](https://github.com/SolarBiscuit/aegis-netty) cloned next to this folder. aegis-deflate needs its native files built (`native/build.py`); without them the jar works, but only with `java.util.zip`. Output: `build/libs/aegis-1.20.1-<version>.jar`. `./gradlew test` runs the unit tests with Netty's leak detector at `paranoid`.
 
 ## Licence and attribution
 
@@ -160,6 +161,7 @@ Derived or bundled components. Licence texts are in [`licenses/`](licenses/) and
 | VMP | ishland | MIT | Derived code |
 | Packet Fixer | TonimatasDEV | MIT | Derived code |
 | aegis-deflate 0.1.0-dev.8 | SolarBiscuit | MIT | Bundled unmodified (jar-in-jar) |
+| aegis-netty 0.1.0-dev.8 | SolarBiscuit | MIT | Bundled unmodified (jar-in-jar) |
 | libdeflate 1.27 | Eric Biggers, Google LLC | MIT | Compiled into aegis-deflate's native files |
 
 Aegis is an independent project, not affiliated with or endorsed by Mojang Studios, Microsoft, Minecraft Forge, or the authors above.

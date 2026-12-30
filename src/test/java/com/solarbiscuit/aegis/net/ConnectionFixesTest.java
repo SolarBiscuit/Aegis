@@ -3,30 +3,32 @@ package com.solarbiscuit.aegis.net;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.NoSuchElementException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.locks.LockSupport;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.locks.LockSupport;
 
 import org.junit.jupiter.api.Test;
 
-import com.solarbiscuit.aegis.net.compression.AegisCompressDecoder;
-import com.solarbiscuit.aegis.net.compression.AegisCompressEncoder;
 import com.solarbiscuit.aegis.net.compression.CompressionInstaller;
 
 import io.github.solarbiscuit.aegis.deflate.Deflate;
 import io.github.solarbiscuit.aegis.deflate.NativeCounters;
+import io.github.solarbiscuit.aegis.netty.compression.CompressionDecoder;
+import io.github.solarbiscuit.aegis.netty.compression.CompressionEncoder;
 import io.netty.buffer.ByteBuf;
+import io.netty.buffer.ByteBufUtil;
 import io.netty.buffer.Unpooled;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelDuplexHandler;
@@ -159,7 +161,7 @@ class ConnectionFixesTest {
         assertFalse(ch.finish());
     }
 
-    // ---- compressor never leaked by setupCompression ----
+    // ---- compression handlers (setupCompression) ----
 
     private static EmbeddedChannel connection(boolean withEncoder) {
         EmbeddedChannel ch = new EmbeddedChannel();
@@ -170,78 +172,98 @@ class ConnectionFixesTest {
         return ch;
     }
 
+    private static boolean install(EmbeddedChannel ch, int threshold, boolean nativeCode, List<Object> ended) {
+        return CompressionInstaller.install(ch, PacketFlow.SERVERBOUND, threshold, true, nativeCode, 6, ended::add);
+    }
+
+    private static byte[] sent(EmbeddedChannel ch, byte[] packet) {
+        ch.writeOutbound(Unpooled.copiedBuffer(packet));
+        ByteBuf out = ch.readOutbound();
+        byte[] bytes = ByteBufUtil.getBytes(out);
+        out.release();
+        return bytes;
+    }
+
     @Test
-    void compressionIsInstalledAndFreedOnClose() {
-        long created = NativeCounters.created();
-        long closed = NativeCounters.closed();
+    void compressionIsInstalledChangedAndTakenAway() {
+        long before = NativeCounters.live();
+        List<Object> ended = new ArrayList<>();
         EmbeddedChannel ch = connection(true);
-        assertTrue(CompressionInstaller.install(ch, PacketFlow.SERVERBOUND, 256, true, Deflate.javaBackend(), 6, h -> {
-        }));
-        assertInstanceOf(AegisCompressDecoder.class, ch.pipeline().get("decompress"));
-        assertInstanceOf(AegisCompressEncoder.class, ch.pipeline().get("compress"));
-        // A new threshold reuses the handlers.
-        assertTrue(CompressionInstaller.install(ch, PacketFlow.SERVERBOUND, 512, true, Deflate.javaBackend(), 6, h -> {
-        }));
-        assertEquals(1, NativeCounters.created() - created);
-        ch.close();
-        assertEquals(1, NativeCounters.closed() - closed);
+        assertTrue(install(ch, 256, true, ended));
+        assertInstanceOf(CompressionDecoder.class, ch.pipeline().get("decompress"));
+        CompressionEncoder encoder = assertInstanceOf(CompressionEncoder.class, ch.pipeline().get("compress"));
+        assertEquals(List.of("decompress", "decoder", "compress", "encoder"), ch.pipeline().names().subList(0, 4));
+        assertEquals(before, NativeCounters.live(), "nothing is taken before a packet needs it");
+        assertNotEquals(0, sent(ch, new byte[300])[0]);
+        assertEquals(before + 1, NativeCounters.live());
+
+        assertTrue(install(ch, 512, true, ended));
+        assertSame(encoder, ch.pipeline().get("compress"), "a new threshold keeps the handlers");
+        assertEquals(0, sent(ch, new byte[300])[0], "below the new threshold");
+
+        assertTrue(install(ch, -1, true, ended));
+        assertNull(ch.pipeline().get("compress"));
+        assertNull(ch.pipeline().get("decompress"));
+        assertEquals(before, NativeCounters.live(), "given back");
+        assertEquals(List.of(), ended);
         assertFalse(ch.finish());
     }
 
     @Test
-    void closedConnectionGetsNoCompressor() {
-        long created = NativeCounters.created();
-        long closed = NativeCounters.closed();
+    void vanillasHandlersAreReplacedAndOtherModsAreNot() {
+        List<Object> ended = new ArrayList<>();
+        EmbeddedChannel ch = connection(true);
+        var decoder = new net.minecraft.network.CompressionDecoder(256, true);
+        var encoder = new net.minecraft.network.CompressionEncoder(256);
+        ch.pipeline().addBefore("decoder", "decompress", decoder).addBefore("encoder", "compress", encoder);
+        assertTrue(install(ch, 256, true, ended));
+        assertEquals(List.of(decoder, encoder), ended, "their zlib memory is freed");
+        assertInstanceOf(CompressionEncoder.class, ch.pipeline().get("compress"));
+        assertFalse(ch.finish());
+
+        for (String name : new String[] {"compress", "decompress"}) {
+            EmbeddedChannel other = connection(true);
+            ChannelDuplexHandler foreign = new ChannelDuplexHandler();
+            other.pipeline().addBefore("decoder", name, foreign);
+            assertFalse(install(other, 256, true, ended), "vanilla's code has to run");
+            assertSame(foreign, other.pipeline().get(name));
+            assertFalse(other.finish());
+        }
+        assertEquals(2, ended.size());
+    }
+
+    /** pipeline.natives=false: the bytes are vanilla's, which libdeflate's are not. */
+    @Test
+    void withoutNativeCodeItIsJava() {
+        byte[] packet = new byte[5000];
+        for (int i = 0; i < packet.length; i++) {
+            packet[i] = (byte) (i * i % 61);
+        }
+        EmbeddedChannel vanilla = new EmbeddedChannel(new net.minecraft.network.CompressionEncoder(256));
+        byte[] expected = sent(vanilla, packet);
+        vanilla.finish();
+        for (boolean nativeCode : new boolean[] {false, true}) {
+            EmbeddedChannel ch = connection(true);
+            assertTrue(install(ch, 256, nativeCode, new ArrayList<>()));
+            assertEquals(!nativeCode || !Deflate.backend().isNative(), Arrays.equals(expected, sent(ch, packet)), "native code: " + nativeCode);
+            assertFalse(ch.finish());
+        }
+    }
+
+    @Test
+    void closedConnectionGetsNoHandlers() {
+        long before = NativeCounters.live();
         EmbeddedChannel ch = connection(true);
         ch.close(); // the pipeline is torn down: a handler added now would never be removed
-        assertTrue(CompressionInstaller.install(ch, PacketFlow.SERVERBOUND, 256, true, Deflate.javaBackend(), 6, h -> {
-        }));
-        assertEquals(NativeCounters.created() - created, NativeCounters.closed() - closed);
-        assertFalse(ch.finish());
-    }
-
-    @Test
-    void failedInstallReleasesTheUnattachedHalf() {
-        long created = NativeCounters.created();
-        long closed = NativeCounters.closed();
-        EmbeddedChannel ch = connection(false); // no "encoder": adding "compress" before it throws
-        assertThrows(NoSuchElementException.class, () -> CompressionInstaller.install(ch, PacketFlow.SERVERBOUND, 256, true, Deflate.javaBackend(), 6, h -> {
-        }));
-        assertEquals(1, NativeCounters.created() - created);
-        assertEquals(0, NativeCounters.closed() - closed, "the decoder that did get added still uses it");
-        ch.close();
-        assertEquals(1, NativeCounters.closed() - closed);
-        assertFalse(ch.finish());
-    }
-
-    // ---- every native context is freed (0.6.0, roadmap H4) ----
-
-    @Test
-    void nativeCompressorCountsBalanceOnEveryPath() {
-        long base = NativeCounters.live();
-        EmbeddedChannel ch = connection(true);
-        assertTrue(CompressionInstaller.install(ch, PacketFlow.SERVERBOUND, 256, true, NativeSupport.backend(), 6, h -> {
-        }));
-        assertTrue(CompressionInstaller.install(ch, PacketFlow.SERVERBOUND, 512, true, NativeSupport.backend(), 6, h -> {
-        }));
-        assertEquals(base + 1, NativeCounters.live(), "one context per connection, reused for a new threshold");
-        ch.close();
-        assertEquals(base, NativeCounters.live(), "freed on close");
+        assertTrue(install(ch, 256, true, new ArrayList<>()));
+        assertNull(ch.pipeline().get("compress"));
+        assertEquals(before, NativeCounters.live());
         assertFalse(ch.finish());
 
-        EmbeddedChannel closed = connection(true);
-        closed.close();
-        assertTrue(CompressionInstaller.install(closed, PacketFlow.SERVERBOUND, 256, true, NativeSupport.backend(), 6, h -> {
-        }));
-        assertEquals(base, NativeCounters.live(), "closed connection");
-        assertFalse(closed.finish());
-
-        EmbeddedChannel half = connection(false);
-        assertThrows(NoSuchElementException.class, () -> CompressionInstaller.install(half, PacketFlow.SERVERBOUND, 256, true,
-                NativeSupport.backend(), 6, h -> {
-                }));
+        EmbeddedChannel half = connection(false); // no "encoder": adding "compress" before it throws
+        assertThrows(NoSuchElementException.class, () -> install(half, 256, true, new ArrayList<>()));
         half.close();
-        assertEquals(base, NativeCounters.live(), "half-finished install");
+        assertEquals(before, NativeCounters.live());
         assertFalse(half.finish());
     }
 

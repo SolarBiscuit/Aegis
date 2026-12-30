@@ -10,6 +10,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 import com.solarbiscuit.aegis.net.flush.FlushControl;
 
+import io.github.solarbiscuit.aegis.netty.flush.FlushHandler;
 import net.minecraft.core.SectionPos;
 import net.minecraft.server.level.ChunkMap;
 import net.minecraft.server.level.ServerPlayer;
@@ -23,11 +24,11 @@ import net.minecraft.server.level.ServerPlayer;
 @Mixin(value = ChunkMap.class, priority = 1100)
 public abstract class ChunkMapFlushMixin {
     @Unique
-    private final ArrayDeque<FlushControl.Handler> aegis$held = new ArrayDeque<>();
+    private final ArrayDeque<FlushHandler> aegis$held = new ArrayDeque<>();
 
     @Unique
     private boolean aegis$releaseLast() {
-        FlushControl.Handler handler = this.aegis$held.poll();
+        FlushHandler handler = this.aegis$held.poll();
         if (handler != null) {
             handler.release();
         }

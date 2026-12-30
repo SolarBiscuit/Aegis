@@ -13,12 +13,8 @@ import javax.crypto.spec.SecretKeySpec;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 
-import com.solarbiscuit.aegis.net.compression.AegisCompressDecoder;
-import com.solarbiscuit.aegis.net.compression.AegisCompressEncoder;
-import com.solarbiscuit.aegis.net.compression.SharedCompressor;
-
 import io.github.solarbiscuit.aegis.deflate.Deflate;
-import io.github.solarbiscuit.aegis.deflate.DeflateBackend;
+import io.github.solarbiscuit.aegis.netty.codec.VarInts;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.PooledByteBufAllocator;
 import io.netty.channel.ChannelHandler;
@@ -149,8 +145,8 @@ class PipelineBench {
         };
     }
 
-    private static long wireBytes(DeflateBackend backend, byte[][] packets) {
-        EmbeddedChannel ch = channel(new AegisCompressEncoder(new SharedCompressor(backend, 6, 1), 256));
+    private static long wireBytes(boolean nativeCode, byte[][] packets) {
+        EmbeddedChannel ch = channel(Handlers.encoder(nativeCode, 6, 256));
         long total = 0;
         for (byte[] p : packets) {
             ByteBuf b = PooledByteBufAllocator.DEFAULT.directBuffer(p.length);
@@ -180,10 +176,7 @@ class PipelineBench {
                 measure(n, encode(() -> new ChannelHandler[]{new AegisLengthPrepender(PacketFlow.CLIENTBOUND, true)}, packets)));
 
         report("compression encoder (threshold 256)", measure(n, encode(() -> new ChannelHandler[]{new CompressionEncoder(256)}, packets)),
-                measure(n, encode(() -> {
-                    SharedCompressor shared = new SharedCompressor(Deflate.javaBackend(), 6, 1);
-                    return new ChannelHandler[]{new AegisCompressEncoder(shared, 256)};
-                }, packets)));
+                measure(n, encode(() -> new ChannelHandler[]{Handlers.encoder(false, 6, 256)}, packets)));
 
         // Compressed stream for the decoders, produced once with the vanilla encoder.
         EmbeddedChannel enc = channel(new CompressionEncoder(256));
@@ -203,8 +196,7 @@ class PipelineBench {
             ch.finishAndReleaseAll();
         };
         Runnable oursDecode = () -> {
-            SharedCompressor shared = new SharedCompressor(Deflate.javaBackend(), 6, 1);
-            EmbeddedChannel ch = channel(new AegisCompressDecoder(shared, PacketFlow.SERVERBOUND, 256, true));
+            EmbeddedChannel ch = channel(Handlers.decoder(false, PacketFlow.SERVERBOUND, 256, true));
             for (ByteBuf c : compressed) {
                 ch.writeInbound(c.retainedDuplicate());
                 ((ByteBuf) ch.readInbound()).release();
@@ -213,27 +205,27 @@ class PipelineBench {
         };
         Result javaDecode = measure(n, oursDecode);
         report("compression decoder", measure(n, vanillaDecode), javaDecode);
-        boolean nativeCompression = NativeSupport.backend().isNative();
+        boolean nativeCompression = Deflate.backend().isNative();
         if (nativeCompression) {
             Result vanillaEncode = measure(n, encode(() -> new ChannelHandler[]{new CompressionEncoder(256)}, packets));
-            Result javaEncode = measure(n, encode(() -> new ChannelHandler[]{new AegisCompressEncoder(new SharedCompressor(Deflate.javaBackend(), 6, 1), 256)}, packets));
-            Result nativeEncode = measure(n, encode(() -> new ChannelHandler[]{new AegisCompressEncoder(new SharedCompressor(NativeSupport.backend(), 6, 1), 256)}, packets));
+            Result javaEncode = measure(n, encode(() -> new ChannelHandler[]{Handlers.encoder(false, 6, 256)}, packets));
+            Result nativeEncode = measure(n, encode(() -> new ChannelHandler[]{Handlers.encoder(true, 6, 256)}, packets));
             Result nativeDecode = measure(n, () -> {
-                EmbeddedChannel ch = channel(new AegisCompressDecoder(new SharedCompressor(NativeSupport.backend(), 6, 1), PacketFlow.SERVERBOUND, 256, true));
+                EmbeddedChannel ch = channel(Handlers.decoder(true, PacketFlow.SERVERBOUND, 256, true));
                 for (ByteBuf c : compressed) {
                     ch.writeInbound(c.retainedDuplicate());
                     ((ByteBuf) ch.readInbound()).release();
                 }
                 ch.finishAndReleaseAll();
             });
-            System.out.println("native compression: " + NativeSupport.backend().name());
+            System.out.println("native compression: " + Deflate.backend().name());
             report("compression encoder (native)", vanillaEncode, nativeEncode);
             report("compression decoder (native)", measure(n, vanillaDecode), nativeDecode);
             report("encoder: Aegis Java -> native", "Java", javaEncode, "native", nativeEncode);
             report("decoder: Aegis Java -> native", "Java", javaDecode, "native", nativeDecode);
             // Bytes on the wire at the configured level, so a speedup is not just a worse ratio.
             System.out.printf("compressed bytes for the mix: Java %d, native %d%n",
-                    wireBytes(Deflate.javaBackend(), packets), wireBytes(NativeSupport.backend(), packets));
+                    wireBytes(false, packets), wireBytes(true, packets));
         }
         for (ByteBuf c : compressed) {
             c.release();
@@ -314,22 +306,6 @@ class PipelineBench {
             }
         }));
         target.release();
-
-        // Pre-login throttle: one decision per new connection, 65,536 addresses (the tracking cap), one sweep per run.
-        long[] clock = {1_000_000};
-        com.solarbiscuit.aegis.net.security.ConnectionThrottle throttle = new com.solarbiscuit.aegis.net.security.ConnectionThrottle(
-                10, 3000, 8, 60_000, java.util.List.of(), () -> clock[0]);
-        java.net.InetAddress[] addresses = new java.net.InetAddress[65_536];
-        for (int i = 0; i < addresses.length; i++) {
-            addresses[i] = java.net.InetAddress.getByAddress(new byte[] {(byte) 198, (byte) 18, (byte) (i >>> 8), (byte) i});
-        }
-        Result accept = measure(addresses.length, () -> {
-            for (java.net.InetAddress a : addresses) {
-                throttle.tryAccept(a).leftPending();
-            }
-            clock[0] += 3000;
-        });
-        System.out.printf("%-34s %8.0f ns/op %8.0f B/op%n", "throttle tryAccept + leftPending", accept.nsPerOp, accept.bytesPerOp);
 
         // Chunk entity lookup: the entities of one chunk out of a 10,000-entity tracker map, in the map's order, against
         // vanilla's loop over the whole map.

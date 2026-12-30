@@ -16,8 +16,8 @@ import net.minecraft.network.ConnectionProtocol;
 import net.minecraft.network.protocol.PacketFlow;
 
 /**
- * Runs the pre-login throttle when a real server connection becomes active, and takes the connection off its address's
- * pending count once it reaches PLAY. At TAIL of channelActive, so Connection.channel is set: a connection closed here is
+ * Takes a connection off its address's pending count once it reaches PLAY. Also runs the pre-login throttle when a connection becomes
+ * active that {@link ServerListenerMixin} has not seen, because another mod opened the listening channel. At TAIL of channelActive, so Connection.channel is set: a connection closed here is
  * then cleaned up by ServerConnectionListener.tick like any other closed connection.
  */
 @Mixin(Connection.class)

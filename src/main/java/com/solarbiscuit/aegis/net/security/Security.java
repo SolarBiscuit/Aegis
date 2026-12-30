@@ -1,85 +1,106 @@
 package com.solarbiscuit.aegis.net.security;
 
-import java.net.InetAddress;
-import java.net.InetSocketAddress;
-import java.net.SocketAddress;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.concurrent.TimeUnit;
-import java.util.function.LongSupplier;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 import com.solarbiscuit.aegis.Features;
 import com.solarbiscuit.aegis.config.AegisConfig;
+import com.solarbiscuit.aegis.net.Limits;
 
+import io.github.solarbiscuit.aegis.netty.guard.AddressBlock;
+import io.github.solarbiscuit.aegis.netty.guard.ConnectionGuard;
+import io.github.solarbiscuit.aegis.netty.guard.EarlyRefusal;
+import io.github.solarbiscuit.aegis.netty.guard.GuardSettings;
+import io.github.solarbiscuit.aegis.netty.guard.OffenceListener;
+import io.github.solarbiscuit.aegis.netty.guard.SecurityLog;
 import io.netty.channel.Channel;
-import io.netty.channel.ChannelOption;
-import io.netty.util.AttributeKey;
-import io.netty.util.concurrent.ScheduledFuture;
 import net.minecraft.network.Connection;
 import net.minecraft.network.ConnectionProtocol;
+import net.minecraft.network.protocol.PacketFlow;
 
 /**
- * Server-side connection security: the pre-login throttle, bans for protocol offences, and the security log. Only real
- * server connections are looked at (never singleplayer's in-memory connection, never the client side).
+ * Aegis's settings for aegis-netty's {@link ConnectionGuard}: the throttle before login, bans for wrong data, the time to log in, slow
+ * readers and the security log. Only for real server connections (never singleplayer's in-memory connection, never the client side).
  */
 public final class Security {
     private static final Logger LOGGER = LogManager.getLogger("Aegis");
-    /** Set on a connection that counts as pending in the throttle, until it reaches PLAY or closes. */
-    private static final AttributeKey<ConnectionThrottle.Ticket> PENDING = AttributeKey.valueOf("aegis_pending");
+    private static final String PROXY_HINT = "If all your players come from one address (a proxy, load balancer or NAT), add it to "
+            + "security.trustedAddresses in config/aegis.properties, or set security.connectionThrottle=false.";
 
-    /**
-     * Everything read from config, published once through this one volatile field, so every thread (Netty threads and the
-     * server thread calling {@link #loggedIn}) sees all of it. Up to 0.5.5 these were plain static fields and loggedIn
-     * read the throttle without going through the volatile flag, a data race.
-     */
+    /** Of the running server. Made when it is first needed, dropped when the server stops: a game can start several in a row. */
     private static volatile State state;
 
-    /** {@code throttle} null = throttle off. */
-    private record State(ConnectionThrottle throttle, List<ConnectionThrottle.Cidr> trusted, SecurityLog log) {
+    private record State(ConnectionGuard guard, SecurityLog log) {
     }
 
     private Security() {
     }
 
-    private static State state() {
+    private static ConnectionGuard guard() {
         State s = state;
-        return s != null ? s : init();
+        return s != null ? s.guard() : create();
     }
 
-    private static State init() {
-        synchronized (Security.class) {
-            if (state != null) {
-                return state;
-            }
-            // Parsed even with the throttle off: the security log (and so fail2ban) must skip trusted addresses too.
-            List<ConnectionThrottle.Cidr> parsed = new ArrayList<>();
-            for (String part : AegisConfig.trustedAddresses.split(",")) {
-                if (part.isBlank()) {
-                    continue;
-                }
-                try {
-                    parsed.add(ConnectionThrottle.Cidr.parse(part));
-                } catch (IllegalArgumentException e) {
-                    LOGGER.warn("security.trustedAddresses: ignoring '{}' ({})", part.trim(), e.getMessage());
-                }
-            }
-            List<ConnectionThrottle.Cidr> trusted = List.copyOf(parsed);
-            LongSupplier clock = ConnectionThrottle.clock();
-            ConnectionThrottle throttle = null;
-            if (Features.CONNECTION_THROTTLE) {
-                throttle = new ConnectionThrottle(AegisConfig.throttleConnections, AegisConfig.throttleWindowSeconds * 1000L,
-                        AegisConfig.maxPendingPerAddress, AegisConfig.offenceBanSeconds * 1000L, trusted, clock);
-            }
-            SecurityLog log = new SecurityLog(Features.BLOCK_LOG ? logsDir().resolve("aegis-security.log") : null, clock);
-            State s = new State(throttle, trusted, log);
-            state = s;
-            return s;
+    private static synchronized ConnectionGuard create() {
+        if (state == null) {
+            SecurityLog log = new SecurityLog(LOGGER::warn, Features.BLOCK_LOG ? logsDir().resolve("aegis-security.log") : null, PROXY_HINT);
+            state = new State(new ConnectionGuard(settings(), log), log);
         }
+        return state.guard();
+    }
+
+    /** The server has stopped: writes what is left of the log and ends its thread. */
+    public static synchronized void serverStopped() {
+        State s = state;
+        state = null;
+        if (s != null) {
+            s.log().close();
+        }
+    }
+
+    /** What the config says, for the modules that are on. */
+    static GuardSettings settings() {
+        // Trusted addresses also with the throttle off: the security log (and so fail2ban) must skip them too.
+        GuardSettings.Builder settings = GuardSettings.builder().trusted(trusted(AegisConfig.trustedAddresses))
+                .banTime(Duration.ofSeconds(AegisConfig.offenceBanSeconds));
+        if (Features.CONNECTION_THROTTLE) {
+            settings.throttle(AegisConfig.throttleConnections, Duration.ofSeconds(AegisConfig.throttleWindowSeconds), AegisConfig.maxPendingPerAddress);
+        } else {
+            settings.noThrottle();
+        }
+        if (Features.SLOW_READER_GUARD) {
+            settings.slowReaders(AegisConfig.slowReaderSoftCap, hardCap(AegisConfig.slowReaderHardCap, AegisConfig.slowReaderSoftCap, Limits.clientbound()),
+                    Duration.ofSeconds(AegisConfig.slowReaderStallSeconds));
+        } else {
+            settings.noSlowReaders();
+        }
+        return settings.build();
+    }
+
+    /** One packet of the largest allowed size must fit on top of the soft cap, or sending it would end the connection. */
+    static long hardCap(long configured, long softCap, long largestPacket) {
+        return Math.max(configured, softCap + largestPacket);
+    }
+
+    static List<AddressBlock> trusted(String list) {
+        List<AddressBlock> blocks = new ArrayList<>();
+        for (String part : list.split(",")) {
+            if (part.isBlank()) {
+                continue;
+            }
+            try {
+                blocks.add(AddressBlock.parse(part.trim()));
+            } catch (IllegalArgumentException e) {
+                LOGGER.warn("security.trustedAddresses: ignoring '{}' ({})", part.trim(), e.getMessage());
+            }
+        }
+        return blocks;
     }
 
     private static Path logsDir() {
@@ -94,124 +115,54 @@ public final class Security {
         return Paths.get("logs");
     }
 
-    private static InetAddress address(Channel channel) {
-        SocketAddress remote = channel.remoteAddress();
-        return remote instanceof InetSocketAddress isa && isa.getAddress() != null ? isa.getAddress() : null;
+    /**
+     * Refuses connections where the server accepts them, before they get a pipeline and a Netty thread.
+     *
+     * @param listener the channel that listens
+     */
+    public static void protectListener(Channel listener) {
+        if (listener.pipeline().get(EarlyRefusal.class) == null) { // it is there already if another mod kept vanilla from opening a new one
+            listener.pipeline().addFirst("aegis_early_refusal", new EarlyRefusal(guard()));
+        }
     }
 
     /**
-     * A server connection became active. Closes it right away if its address is over a limit or banned; otherwise it
-     * counts as pending until {@link #loggedIn} or until it closes.
+     * A server connection became active. Counts it if {@link #protectListener} has not done so: another mod can open a listening channel of its
+     * own, and Netty leaves a new handler out for a moment. The guard counts each connection once.
      */
     public static void onConnect(Channel channel) {
-        State s = state();
-        ConnectionThrottle t = s.throttle();
-        InetAddress address = address(channel);
-        if (t == null || address == null) {
-            return;
-        }
-        ConnectionThrottle.Ticket ticket = t.tryAccept(address);
-        switch (ticket.verdict()) {
-            case ALLOW -> {
-                channel.attr(PENDING).set(ticket);
-                channel.closeFuture().addListener(f -> ticket.leftPending());
-            }
-            case RATE -> refuse(s, channel, address, ticket, Offence.THROTTLE_RATE);
-            case PENDING -> refuse(s, channel, address, ticket, Offence.THROTTLE_PENDING);
-            case BANNED -> refuse(s, channel, address, ticket, Offence.BANNED);
-            case UNTRACKED -> {
-            }
-        }
-    }
-
-    /**
-     * Gives a server connection {@code security.handshakeTimeoutSeconds} to start logging in. One scheduled task per
-     * connection, cancelled when it closes; nothing is added to the pipeline. A login has its own limit
-     * (timeouts.loginTimeoutSeconds, counted in ticks by vanilla), so the task does nothing once LOGIN is reached.
-     */
-    public static void armHandshakeTimeout(Channel channel) {
-        InetAddress address = address(channel);
-        if (address == null || ConnectionThrottle.isExempt(address, state().trusted())) {
-            return;
-        }
-        armHandshakeTimeout(channel, AegisConfig.handshakeTimeoutSeconds * 1000L,
-                () -> offence(channel, Offence.PRE_LOGIN_TIMEOUT, "no login after " + AegisConfig.handshakeTimeoutSeconds + " s"));
-    }
-
-    static void armHandshakeTimeout(Channel channel, long millis, Runnable onTimeout) {
-        if (!channel.isOpen()) {
-            return; // the throttle just refused it
-        }
-        ScheduledFuture<?> timeout = channel.eventLoop().schedule(() -> {
-            ConnectionProtocol protocol = channel.attr(Connection.ATTRIBUTE_PROTOCOL).get();
-            if (channel.isOpen() && (protocol == ConnectionProtocol.HANDSHAKING || protocol == ConnectionProtocol.STATUS)) {
-                abort(channel);
-                onTimeout.run();
-            }
-        }, millis, TimeUnit.MILLISECONDS);
-        channel.closeFuture().addListener(f -> timeout.cancel(false));
-    }
-
-    private static void refuse(State s, Channel channel, InetAddress address, ConnectionThrottle.Ticket ticket, Offence reason) {
-        abort(channel);
-        s.log().record(address, ticket.key(), reason, null);
-    }
-
-    /**
-     * Closes a refused connection with a TCP reset (SO_LINGER 0) instead of FIN, so the server keeps no TIME_WAIT entry
-     * per refused socket during a connection flood. Still a normal Netty close: the pipeline and Connection see it.
-     */
-    static void abort(Channel channel) {
-        try {
-            channel.config().setOption(ChannelOption.SO_LINGER, 0);
-        } catch (RuntimeException ignored) {
-            // A transport without SO_LINGER (in-memory, embedded): a plain close is fine.
-        }
-        channel.close();
+        guard().connected(channel);
     }
 
     /** A server connection reached PLAY: it no longer counts against its address's pending limit. */
     public static void loggedIn(Channel channel) {
-        ConnectionThrottle.Ticket ticket = channel.attr(PENDING).get();
-        if (ticket != null) {
-            ticket.leftPending();
-        }
+        guard().loggedIn(channel);
     }
 
     /**
-     * The slow-reader guard is about to close a connection. Always leaves a line in the console, also where offences are
-     * not logged (loopback, trusted addresses, throttle off): the player would otherwise vanish without a reason.
+     * Gives a server connection {@code security.handshakeTimeoutSeconds} to start logging in. A login has its own limit
+     * (timeouts.loginTimeoutSeconds, counted in ticks by vanilla), so nothing happens once LOGIN is reached.
      */
-    static void slowReader(Channel channel, String detail) {
-        State s = state();
-        InetAddress address = address(channel);
-        if (address == null || ConnectionThrottle.isExempt(address, s.trusted())) {
-            LOGGER.warn("Connection from {} closed: {} - {}", channel.remoteAddress(), Offence.SLOW_READER, detail);
-        } else {
-            s.log().record(address, Offence.SLOW_READER, detail);
-        }
+    public static void armHandshakeTimeout(Channel channel) {
+        guard().limitLogin(channel, Duration.ofSeconds(AegisConfig.handshakeTimeoutSeconds), () -> beforeLogin(channel));
+    }
+
+    static boolean beforeLogin(Channel channel) {
+        ConnectionProtocol protocol = channel.attr(Connection.ATTRIBUTE_PROTOCOL).get();
+        return protocol == ConnectionProtocol.HANDSHAKING || protocol == ConnectionProtocol.STATUS;
+    }
+
+    /** Server thread, once per connection and tick. Costs one volatile read while little is waiting. */
+    public static void checkUnsent(Channel channel) {
+        guard().checkUnsent(channel);
     }
 
     /**
-     * The decoder of a server connection rejected what the client sent. Logs it and, for offences no real client
-     * commits, bans the address for security.offenceBanSeconds. The caller still throws, which closes the connection.
+     * Who is told about wrong data on a connection that receives {@code receiving} packets. Nobody on a client, and nobody with both the
+     * throttle and the log off (also behind a proxy, whose address it would be).
      */
-    public static void offence(Channel channel, Offence reason, String detail) {
-        if (!Features.SECURITY_LOG_ANY) {
-            return;
-        }
-        State s = state();
-        InetAddress address = address(channel);
-        if (address == null) {
-            return;
-        }
-        if (ConnectionThrottle.isExempt(address, s.trusted())) {
-            return; // loopback / trusted: neither banned nor logged (behind a proxy this would be the proxy)
-        }
-        ConnectionThrottle t = s.throttle();
-        if (reason.bans && t != null) {
-            t.ban(address);
-        }
-        s.log().record(address, t != null ? t.countedBy(address) : AddressKey.of(address), reason, detail);
+    public static OffenceListener listener(PacketFlow receiving) {
+        return receiving == PacketFlow.SERVERBOUND && Features.SECURITY_LOG_ANY
+                ? (channel, offence, detail) -> guard().offence(channel, offence, detail) : OffenceListener.NONE;
     }
 }

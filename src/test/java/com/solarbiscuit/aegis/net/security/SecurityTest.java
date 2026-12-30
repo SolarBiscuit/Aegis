@@ -2,413 +2,324 @@ package com.solarbiscuit.aegis.net.security;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
+import java.io.IOException;
+import java.net.Inet4Address;
 import java.net.InetAddress;
-import java.time.Duration;
+import java.net.InetSocketAddress;
+import java.net.NetworkInterface;
+import java.net.Socket;
+import java.net.SocketAddress;
+import java.net.SocketTimeoutException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
-import java.time.OffsetDateTime;
-import java.time.ZoneOffset;
+import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
-import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.io.TempDir;
 
-import com.solarbiscuit.aegis.net.security.ConnectionThrottle.Cidr;
-import com.solarbiscuit.aegis.net.security.ConnectionThrottle.Verdict;
+import com.solarbiscuit.aegis.Features;
+import com.solarbiscuit.aegis.config.AegisConfig;
 
+import io.github.solarbiscuit.aegis.netty.guard.ConnectionGuard;
+import io.github.solarbiscuit.aegis.netty.guard.EarlyRefusal;
+import io.github.solarbiscuit.aegis.netty.guard.GuardSettings;
+import io.github.solarbiscuit.aegis.netty.guard.Offence;
+import io.github.solarbiscuit.aegis.netty.guard.OffenceListener;
+import io.github.solarbiscuit.aegis.netty.guard.SecurityLog;
+import io.netty.bootstrap.ServerBootstrap;
+import io.netty.channel.Channel;
+import io.netty.channel.ChannelHandlerContext;
+import io.netty.channel.ChannelInboundHandlerAdapter;
+import io.netty.channel.EventLoopGroup;
+import io.netty.channel.ServerChannel;
+import io.netty.channel.embedded.EmbeddedChannel;
+import io.netty.channel.epoll.Epoll;
+import io.netty.channel.epoll.EpollEventLoopGroup;
+import io.netty.channel.epoll.EpollServerSocketChannel;
+import io.netty.channel.nio.NioEventLoopGroup;
+import io.netty.channel.socket.nio.NioServerSocketChannel;
+import net.minecraft.network.Connection;
+import net.minecraft.network.ConnectionProtocol;
+import net.minecraft.network.protocol.PacketFlow;
+
+/** Aegis's settings on aegis-netty's guard, with the default config. How the guard itself behaves is tested there. */
+@Timeout(60)
 class SecurityTest {
-    private final AtomicLong now = new AtomicLong(1_000_000);
+    private String trusted;
 
-    private ConnectionThrottle throttle(List<Cidr> trusted) {
-        // Defaults: 10 per 3 s, 8 pending, 60 s ban.
-        return new ConnectionThrottle(10, 3000, 8, 60_000, trusted, this.now::get);
+    @BeforeAll
+    static void config() {
+        AegisConfig.load();
+        assertTrue(Features.CONNECTION_THROTTLE);
     }
 
-    /** Tickets of allowed connections by address, newest first. */
-    private final java.util.Map<InetAddress, java.util.Deque<ConnectionThrottle.Ticket>> tickets = new java.util.concurrent.ConcurrentHashMap<>();
-
-    private Verdict accept(ConnectionThrottle t, InetAddress address) {
-        ConnectionThrottle.Ticket ticket = t.tryAccept(address);
-        if (ticket.verdict() == Verdict.ALLOW) {
-            this.tickets.computeIfAbsent(address, a -> new java.util.concurrent.ConcurrentLinkedDeque<>()).push(ticket);
-        }
-        return ticket.verdict();
+    @BeforeEach
+    void newServer() {
+        this.trusted = AegisConfig.trustedAddresses;
+        Security.serverStopped();
     }
 
-    /** The newest connection from {@code address} logged in or closed. */
-    private void left(InetAddress address) {
-        this.tickets.get(address).pop().leftPending();
+    @AfterEach
+    void restore() {
+        AegisConfig.trustedAddresses = this.trusted;
+        Security.serverStopped();
     }
 
-    private static InetAddress ip(String s) throws Exception {
-        return InetAddress.getByName(s);
+    private static EmbeddedChannel from(String address) {
+        SocketAddress remote = new InetSocketAddress(address, 50_000);
+        return new EmbeddedChannel() {
+            @Override
+            protected SocketAddress remoteAddress0() {
+                return remote;
+            }
+
+            @Override
+            public SocketAddress remoteAddress() {
+                return remote;
+            }
+        };
+    }
+
+    private static EmbeddedChannel connect(String address) {
+        EmbeddedChannel ch = from(address);
+        Security.onConnect(ch);
+        return ch;
     }
 
     @Test
-    void burstThenRefillAtTheConfiguredRate() throws Exception {
-        ConnectionThrottle t = throttle(List.of());
-        InetAddress a = ip("203.0.113.7");
+    void theThrottleHasTheConfiguredNumbers() {
+        List<EmbeddedChannel> open = new ArrayList<>();
         for (int i = 0; i < 8; i++) {
-            assertEquals(Verdict.ALLOW, accept(t, a));
-            left(a); // a ping that finished right away
+            open.add(connect("203.0.113.1"));
+            assertTrue(open.get(i).isOpen());
         }
-        assertEquals(Verdict.ALLOW, accept(t, a));
-        left(a);
-        assertEquals(Verdict.ALLOW, accept(t, a));
-        left(a);
-        assertEquals(Verdict.RATE, accept(t, a), "11th connection inside the window");
-        assertEquals(Verdict.ALLOW, accept(t, ip("203.0.113.8")), "other addresses are not affected");
-        this.now.addAndGet(300); // 10 per 3000 ms = one token per 300 ms
-        assertEquals(Verdict.ALLOW, accept(t, a));
-        assertEquals(Verdict.RATE, accept(t, a));
+        assertFalse(connect("203.0.113.1").isOpen(), "security.maxPendingPerAddress = 8");
+        assertTrue(connect("203.0.113.2").isOpen(), "another address");
+        Security.loggedIn(open.get(0));
+        assertTrue(connect("203.0.113.1").isOpen(), "one place is free");
+        Security.loggedIn(open.get(1));
+        assertTrue(connect("203.0.113.1").isOpen());
+        Security.loggedIn(open.get(2));
+        assertFalse(connect("203.0.113.1").isOpen(), "security.connectionsPerWindow = 10");
     }
 
     @Test
-    void pendingConnectionsAreCappedUntilTheyLogInOrClose() throws Exception {
-        ConnectionThrottle t = throttle(List.of());
-        InetAddress a = ip("198.51.100.1");
-        for (int i = 0; i < 8; i++) {
-            assertEquals(Verdict.ALLOW, accept(t, a));
+    void wrongDataBansUntilTheServerStops() {
+        OffenceListener listener = Security.listener(PacketFlow.SERVERBOUND);
+        for (Offence offence : Offence.values()) {
+            String address = "203.0.113." + (10 + offence.ordinal());
+            listener.offence(from(address), offence, "test");
+            assertEquals(!offence.bans(), connect(address).isOpen(), offence.name());
         }
-        assertEquals(Verdict.PENDING, accept(t, a));
-        left(a);
-        assertEquals(Verdict.ALLOW, accept(t, a));
+        assertSame(OffenceListener.NONE, Security.listener(PacketFlow.CLIENTBOUND), "a client has nobody to ban");
+        Security.serverStopped();
+        assertTrue(connect("203.0.113." + (10 + Offence.BAD_FRAME.ordinal())).isOpen(), "a new server starts afresh, with the listener of the old one");
     }
 
     @Test
-    void offenceBansTheAddressForTheBanTime() throws Exception {
-        ConnectionThrottle t = throttle(List.of());
-        InetAddress a = ip("192.0.2.50");
-        assertTrue(t.ban(a));
-        assertEquals(Verdict.BANNED, accept(t, a));
-        this.now.addAndGet(59_999);
-        assertEquals(Verdict.BANNED, accept(t, a));
-        this.now.addAndGet(1);
-        assertEquals(Verdict.ALLOW, accept(t, a));
-
-        ConnectionThrottle noBans = new ConnectionThrottle(10, 3000, 8, 0, List.of(), this.now::get);
-        assertFalse(noBans.ban(a));
-        assertEquals(Verdict.ALLOW, accept(noBans, a));
-    }
-
-    @Test
-    void ipv6IsLimitedPerSlash64() throws Exception {
-        ConnectionThrottle t = throttle(List.of());
-        assertTrue(t.ban(ip("2001:db8:1:2::1")));
-        assertEquals(Verdict.BANNED, accept(t, ip("2001:db8:1:2:ffff::9")), "same /64");
-        assertEquals(Verdict.ALLOW, accept(t, ip("2001:db8:1:3::1")), "next /64");
-    }
-
-    @Test
-    void loopbackAndTrustedAddressesAreNeverLimited() throws Exception {
-        ConnectionThrottle t = throttle(List.of(Cidr.parse("10.0.0.0/8"), Cidr.parse("203.0.113.9")));
-        for (String s : new String[] {"127.0.0.1", "::1", "10.20.30.40", "203.0.113.9"}) {
-            InetAddress a = ip(s);
+    void trustedAddressesAreReadAndMistakesAreSkipped() {
+        AegisConfig.trustedAddresses = " 203.0.113.7 , nonsense, 10.1, ,2001:db8::/32";
+        assertEquals(2, Security.trusted(AegisConfig.trustedAddresses).size());
+        for (String address : new String[] {"203.0.113.7", "2001:db8:1::1", "127.0.0.1"}) {
+            Security.listener(PacketFlow.SERVERBOUND).offence(from(address), Offence.BAD_FRAME, "test");
             for (int i = 0; i < 50; i++) {
-                assertEquals(Verdict.UNTRACKED, accept(t, a), s);
-            }
-            assertFalse(t.ban(a), s);
-        }
-        assertEquals(0, t.tracked());
-    }
-
-    @Test
-    void idleAddressesAreForgotten() throws Exception {
-        ConnectionThrottle t = throttle(List.of());
-        InetAddress a = ip("203.0.113.20");
-        accept(t, a);
-        left(a);
-        accept(t, ip("203.0.113.21")); // still pending: kept
-        assertEquals(2, t.tracked());
-        this.now.addAndGet(3000);
-        accept(t, ip("203.0.113.22")); // triggers the sweep
-        assertEquals(2, t.tracked(), "the idle address was dropped, the pending one and the new one stay");
-    }
-
-    @Test
-    void cidrParsing() throws Exception {
-        assertTrue(Cidr.parse("10.0.0.0/8").contains(ip("10.255.0.1")));
-        assertFalse(Cidr.parse("10.0.0.0/8").contains(ip("11.0.0.1")));
-        assertTrue(Cidr.parse("192.168.1.128/25").contains(ip("192.168.1.200")));
-        assertFalse(Cidr.parse("192.168.1.128/25").contains(ip("192.168.1.100")));
-        assertTrue(Cidr.parse("2001:db8::/32").contains(ip("2001:db8:ffff::1")));
-        assertFalse(Cidr.parse("2001:db8::/32").contains(ip("10.0.0.1")), "IPv4 never matches an IPv6 block");
-        assertThrows(IllegalArgumentException.class, () -> Cidr.parse("example.com"), "never a DNS lookup");
-        assertThrows(IllegalArgumentException.class, () -> Cidr.parse("cafe"), "hex word, not an address");
-        assertThrows(IllegalArgumentException.class, () -> Cidr.parse("10.0.0.0/33"));
-        assertThrows(IllegalArgumentException.class, () -> Cidr.parse("10.0.0.0/x"));
-        assertTrue(Cidr.parse("::ffff:192.0.2.1").contains(ip("192.0.2.1")), "IPv4-mapped IPv6 is the IPv4 address");
-    }
-
-    @Test
-    void malformedNumericAddressesAreRejectedWithoutDns() {
-        // "10.1" used to be expanded to 10.0.0.1 by InetAddress, and "999.1.1.1" went to a DNS lookup (~100 ms on
-        // Windows) before failing. The first call loads classes, which on a busy machine can take longer than the limit.
-        assertThrows(IllegalArgumentException.class, () -> Cidr.parse("10.0.0.0/x"));
-        assertTimeoutPreemptively(Duration.ofMillis(50), () -> {
-            for (String s : new String[] {"999.1.1.1", "10.1", "10.0.0.256", "1.2.3.4.5", "2001:db8::g", "10.0.0.0/8/8"}) {
-                assertThrows(IllegalArgumentException.class, () -> Cidr.parse(s), s);
-            }
-        });
-    }
-
-    @Test
-    void trustedAddressesAreExemptWithoutAThrottle() throws Exception {
-        List<Cidr> trusted = List.of(Cidr.parse("10.0.0.0/8"));
-        assertTrue(ConnectionThrottle.isExempt(ip("10.1.2.3"), trusted));
-        assertTrue(ConnectionThrottle.isExempt(ip("127.0.0.1"), List.of()));
-        assertFalse(ConnectionThrottle.isExempt(ip("203.0.113.7"), trusted));
-    }
-
-    @Test
-    void logIsRateLimitedPerSlash64() throws Exception {
-        SecurityLog log = new SecurityLog(null, this.now::get, 100);
-        for (int i = 1; i <= 10_000; i++) {
-            log.record(ip("2001:db8:1:2:0:0:" + Integer.toHexString(i >>> 16) + ":" + Integer.toHexString(i & 0xFFFF)), Offence.BANNED, null);
-        }
-        assertEquals(1, log.consoleKeys(), "one /64, one reason: one limiter");
-    }
-
-    @Test
-    void logMemoryIsBoundedDuringAFlood() throws Exception {
-        SecurityLog log = new SecurityLog(null, this.now::get, 100);
-        for (int i = 0; i < 2_000; i++) {
-            log.record(ip("198.18." + (i >>> 8) + "." + (i & 0xFF)), Offence.THROTTLE_RATE, null);
-        }
-        assertTrue(log.consoleKeys() <= 100, "distinct addresses within one interval: " + log.consoleKeys());
-    }
-
-    @Test
-    void floodBeyondTheKeyCapScansAtMostOncePerInterval() throws Exception {
-        // Up to 0.5.5 every event with a new address scanned the whole full map (16,384 entries in production) on its
-        // Netty thread: O(maxKeys) per refused connection during a distributed flood.
-        SecurityLog log = new SecurityLog(null, this.now::get, 100);
-        for (int i = 0; i < 5_000; i++) {
-            log.record(ip("198.18." + (i >>> 8) + "." + (i & 0xFF)), Offence.THROTTLE_RATE, null);
-        }
-        assertTrue(log.consoleKeys() <= 100);
-        assertEquals(1, log.scans(), "one scan for the whole flood inside one interval");
-        this.now.addAndGet(SecurityLog.CONSOLE_INTERVAL_MILLIS);
-        log.record(ip("198.19.0.1"), Offence.THROTTLE_RATE, null);
-        assertEquals(2, log.scans(), "a new interval may scan again, and then finds idle entries");
-        assertTrue(log.consoleKeys() <= 100);
-    }
-
-    // ---- 0.8.0: one IPv6 /48 cannot fill the table, and the sweep is spread out ----
-
-    /** The {@code n}th /64 of 2001:db8:1::/48. */
-    private static InetAddress slash64(int n) throws Exception {
-        return ip("2001:db8:1:" + Integer.toHexString(n) + "::1");
-    }
-
-    @Test
-    void oneSlash48CannotFillTheTable() throws Exception {
-        // Up to 0.7.1 each of the 65,536 /64s got an entry: the table was full and everyone else went unlimited.
-        ConnectionThrottle t = throttle(List.of());
-        int allowed = 0;
-        for (int i = 0; i < 65_536; i++) {
-            if (accept(t, slash64(i)) == Verdict.ALLOW) {
-                allowed++;
+                assertTrue(connect(address).isOpen(), address);
             }
         }
-        assertEquals(ConnectionThrottle.MAX_PER_48 + 1, t.tracked(), "64 /64s and one entry for the rest");
-        assertEquals(ConnectionThrottle.MAX_PER_48 + 8, allowed, "the rest shares one pending limit");
-        assertEquals(Verdict.ALLOW, accept(t, slash64(3)), "a /64 with an entry keeps it");
-        assertEquals(Verdict.ALLOW, accept(t, ip("2001:db8:2::1")), "another /48 is not affected");
-        assertEquals(Verdict.ALLOW, accept(t, ip("203.0.113.7")), "nor is IPv4");
+        assertEquals(List.of(), Security.trusted(""));
     }
 
     @Test
-    void pendingIsTakenOffTheEntryItWasCountedOn() throws Exception {
-        ConnectionThrottle t = throttle(List.of());
-        for (int i = 0; i < ConnectionThrottle.MAX_PER_48; i++) {
-            accept(t, slash64(i));
-        }
-        InetAddress late = slash64(1000);
-        assertEquals(Verdict.ALLOW, accept(t, late), "counted on the shared entry");
-        for (int i = 0; i < ConnectionThrottle.MAX_PER_48; i++) {
-            left(slash64(i));
-        }
-        this.now.addAndGet(3000);
-        accept(t, ip("203.0.113.1")); // sweeps the 64 away
-        assertEquals(2, t.tracked(), "the shared entry, still pending, and the new address");
-        assertEquals(Verdict.ALLOW, accept(t, late), "there is room again: an entry of its own this time");
-        left(late); // the second connection
-        left(late); // the first one, counted on the shared entry
-        left(ip("203.0.113.1"));
-        this.now.addAndGet(3000);
-        accept(t, ip("203.0.113.2"));
-        assertEquals(1, t.tracked(), "nothing is left counted as pending on the wrong entry");
+    void largestAllowedPacketFitsUnderTheHardCap() {
+        long mib = 1 << 20;
+        assertEquals(256 * mib, Security.hardCap(256 * mib, 64 * mib, 128 * mib), "configured value");
+        assertEquals(1088 * mib, Security.hardCap(256 * mib, 64 * mib, 1024 * mib), "raised for limits.clientboundMaxPacketSize");
     }
 
     @Test
-    void ticketCountsOnlyOnce() throws Exception {
-        ConnectionThrottle t = throttle(List.of());
-        InetAddress a = ip("203.0.113.7");
-        ConnectionThrottle.Ticket first = t.tryAccept(a);
-        for (int i = 0; i < 7; i++) {
-            accept(t, a);
+    void onlyConnectionsThatHaveNotStartedToLogInTimeOut() {
+        for (ConnectionProtocol protocol : ConnectionProtocol.values()) {
+            EmbeddedChannel ch = from("203.0.113.30");
+            ch.attr(Connection.ATTRIBUTE_PROTOCOL).set(protocol);
+            assertEquals(protocol == ConnectionProtocol.HANDSHAKING || protocol == ConnectionProtocol.STATUS, Security.beforeLogin(ch), protocol.name());
         }
-        first.leftPending();
-        first.leftPending(); // logged in, then closed
-        assertEquals(Verdict.ALLOW, accept(t, a));
-        assertEquals(Verdict.PENDING, accept(t, a));
     }
 
-    @Test
-    void banFromTheSharedEntryDoesNotTouchTheOthers() throws Exception {
-        ConnectionThrottle t = throttle(List.of());
-        for (int i = 0; i < ConnectionThrottle.MAX_PER_48; i++) {
-            accept(t, slash64(i));
-        }
-        assertTrue(t.ban(slash64(500)));
-        assertEquals(Verdict.BANNED, accept(t, slash64(501)), "same shared entry");
-        assertEquals(Verdict.ALLOW, accept(t, slash64(0)), "has its own");
-    }
+    // ---- real sockets, not from loopback, which is never limited ----
 
-    @Test
-    void sweepIsSpreadOverConnections() throws Exception {
-        ConnectionThrottle t = throttle(List.of());
-        int n = 10_000;
-        for (int i = 0; i < n; i++) {
-            t.tryAccept(ip("198.18." + (i >>> 8) + "." + (i & 0xFF))).leftPending();
-        }
-        assertEquals(n, t.tracked());
-        this.now.addAndGet(3000);
-        InetAddress a = ip("203.0.113.7");
-        t.tryAccept(a).leftPending();
-        assertEquals(n + 1 - ConnectionThrottle.SWEEP_STEP, t.tracked(), "one connection does one step");
-        for (int i = 0; i < n / ConnectionThrottle.SWEEP_STEP; i++) {
-            t.tryAccept(a).leftPending();
-        }
-        assertEquals(1, t.tracked(), "and a few connections finish it");
-        assertEquals(1, t.sweeps());
-    }
-
-    @Test
-    void entryRemovedByTheSweepIsNotUsedAgain() throws Exception {
-        // Connections and sweeps from many threads: every allowed connection must be counted on an entry in the table.
-        java.util.concurrent.atomic.AtomicLong clock = new java.util.concurrent.atomic.AtomicLong();
-        ConnectionThrottle t = new ConnectionThrottle(1000, 1, 1000, 1000, List.of(), clock::incrementAndGet);
-        java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newFixedThreadPool(4);
-        try {
-            List<java.util.concurrent.Future<?>> done = new java.util.ArrayList<>();
-            for (int thread = 0; thread < 4; thread++) {
-                done.add(pool.submit(() -> {
-                    for (int i = 0; i < 50_000; i++) {
-                        t.tryAccept(slash64(i % 100)).leftPending();
+    private static InetAddress ownAddress() throws IOException {
+        for (NetworkInterface n : java.util.Collections.list(NetworkInterface.getNetworkInterfaces())) {
+            if (n.isUp() && !n.isLoopback()) {
+                for (InetAddress a : java.util.Collections.list(n.getInetAddresses())) {
+                    if (a instanceof Inet4Address && !a.isLinkLocalAddress()) {
+                        return a;
                     }
-                    return null;
-                }));
+                }
             }
-            for (java.util.concurrent.Future<?> f : done) {
-                f.get();
-            }
-        } finally {
-            pool.shutdownNow();
         }
-        clock.addAndGet(1_000_000);
-        t.tryAccept(ip("203.0.113.1"));
-        assertEquals(1, t.tracked(), "everything else was idle and could be dropped");
-        for (int i = 0; i < ConnectionThrottle.MAX_PER_48; i++) {
-            assertEquals(Verdict.ALLOW, accept(t, slash64(200 + i)));
-        }
-        assertEquals(1 + ConnectionThrottle.MAX_PER_48, t.tracked(), "the /48 count went back to zero");
+        return null;
     }
 
-    @Test
-    void floodFromOneSlash48IsOneLogKey() throws Exception {
-        ConnectionThrottle t = throttle(List.of());
-        SecurityLog log = new SecurityLog(null, this.now::get, 100);
-        int refused = 0;
-        for (int i = 0; i < 5_000; i++) {
-            ConnectionThrottle.Ticket ticket = t.tryAccept(slash64(i));
-            if (ticket.verdict() != Verdict.ALLOW) {
-                log.record(slash64(i), ticket.key(), Offence.THROTTLE_PENDING, null);
-                refused++;
-            }
+    /** What Connection does through the mixins, and a count of the connections that got a pipeline. */
+    private static final class Child extends ChannelInboundHandlerAdapter {
+        final AtomicInteger pipelines;
+
+        Child(AtomicInteger pipelines) {
+            this.pipelines = pipelines;
         }
-        assertTrue(refused > 4_900);
-        assertEquals(1, log.consoleKeys());
+
+        @Override
+        public void channelActive(ChannelHandlerContext ctx) {
+            this.pipelines.incrementAndGet();
+            Security.onConnect(ctx.channel());
+        }
+
+        @Override
+        public void exceptionCaught(ChannelHandlerContext ctx, Throwable cause) {
+            ctx.close();
+        }
     }
 
-    @Test
-    void onlyOneThreadSweepsPerWindow() throws Exception {
-        ConnectionThrottle t = throttle(List.of());
-        this.now.addAndGet(3000); // a sweep is due
-        int threads = 8;
-        java.util.concurrent.CyclicBarrier start = new java.util.concurrent.CyclicBarrier(threads);
-        java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newFixedThreadPool(threads);
+    private static void floodOf12(EventLoopGroup group, Class<? extends ServerChannel> type, boolean early) throws Exception {
+        String what = type.getSimpleName() + ", early " + early;
+        InetAddress own = ownAddress();
+        assumeTrue(own != null, "no network");
+        AtomicInteger pipelines = new AtomicInteger();
+        List<Socket> clients = new ArrayList<>();
         try {
-            List<java.util.concurrent.Future<?>> done = new java.util.ArrayList<>();
-            for (int i = 0; i < threads; i++) {
-                int n = i;
-                done.add(pool.submit(() -> {
-                    start.await();
-                    for (int j = 0; j < 100; j++) {
-                        accept(t, ip("203.0.113." + n));
-                    }
-                    return null;
-                }));
+            Channel listener = new ServerBootstrap().group(group).channel(type).childHandler(new io.netty.channel.ChannelInitializer<>() {
+                @Override
+                protected void initChannel(Channel ch) {
+                    ch.pipeline().addLast(new Child(pipelines));
+                }
+            }).bind(own, 0).sync().channel();
+            if (early) {
+                Security.protectListener(listener);
+                Security.protectListener(listener); // must not be counted twice
+                assertEquals(1, listener.pipeline().toMap().values().stream().filter(h -> h instanceof EarlyRefusal).count());
+                assertTrue(listener.pipeline().first() instanceof EarlyRefusal);
+                listener.eventLoop().submit(() -> { }).sync(); // until then Netty leaves it out
             }
-            for (java.util.concurrent.Future<?> f : done) {
-                f.get();
+            int refused = 0;
+            int open = 0;
+            for (int i = 0; i < 12; i++) {
+                Socket client = new Socket();
+                client.connect(listener.localAddress());
+                clients.add(client);
             }
+            // The last four are refused. Patient with them, because the PC can be busy, and then a look at the others.
+            for (int i = clients.size() - 1; i >= 0; i--) {
+                clients.get(i).setSoTimeout(i >= 8 ? 10_000 : 50);
+                try {
+                    assertEquals(-1, clients.get(i).getInputStream().read());
+                    throw new AssertionError(what + ": closed, but not reset");
+                } catch (SocketTimeoutException e) {
+                    open++;
+                } catch (IOException e) {
+                    refused++;
+                }
+            }
+            assertEquals(4, refused, what + ": 8 of 12 may stay, whoever counts them");
+            assertEquals(8, open, what);
+            assertEquals(early ? 8 : 12, pipelines.get(), what + ": connections with a pipeline");
+            for (Socket client : clients) {
+                client.close();
+            }
+            listener.close().sync();
         } finally {
-            pool.shutdownNow();
+            for (Socket client : clients) {
+                client.close();
+            }
+            group.shutdownGracefully(0, 5, TimeUnit.SECONDS).sync();
         }
-        assertEquals(1, t.sweeps(), "the clock did not move: exactly one sweep");
     }
 
     @Test
-    void refusedConnectionsAreResetNotClosedGracefully() throws Exception {
-        // FIN leaves the server a TIME_WAIT entry per refused socket; RST does not. The client sees "Connection reset".
-        io.netty.channel.nio.NioEventLoopGroup group = new io.netty.channel.nio.NioEventLoopGroup(1);
-        try {
-            io.netty.channel.Channel server = new io.netty.bootstrap.ServerBootstrap().group(group)
-                    .channel(io.netty.channel.socket.nio.NioServerSocketChannel.class)
-                    .childHandler(new io.netty.channel.ChannelInboundHandlerAdapter() {
-                        @Override
-                        public void channelActive(io.netty.channel.ChannelHandlerContext ctx) {
-                            Security.abort(ctx.channel());
-                        }
-                    })
-                    .bind(InetAddress.getLoopbackAddress(), 0).sync().channel();
-            int port = ((java.net.InetSocketAddress) server.localAddress()).getPort();
-            try (java.net.Socket client = new java.net.Socket(InetAddress.getLoopbackAddress(), port)) {
-                client.setSoTimeout(5000);
-                assertThrows(java.net.SocketException.class, () -> client.getInputStream().read(), "reset, not end of stream");
-            }
-            server.close().sync();
-        } finally {
-            group.shutdownGracefully().sync();
-        }
+    void aFloodIsRefusedEarlyAndCountedOnce() throws Exception {
+        floodOf12(new NioEventLoopGroup(2), NioServerSocketChannel.class, true);
     }
 
+    /** Netty has not set the handler up yet, or skipped it: the listener has one, but this connection did not come through it (NTY-004). */
     @Test
-    void logLineFormatMatchesTheFail2banFilter() throws Exception {
-        String line = SecurityLog.line(OffsetDateTime.of(2026, 11, 5, 13, 40, 0, 0, ZoneOffset.ofHours(1)),
-                Offence.OVERSIZED_FRAME, "203.0.113.7", 3, "a \"quoted\"\nline");
-        assertEquals("2026-11-05T13:40:00+0100 reason=OVERSIZED_FRAME ip=203.0.113.7 count=3 detail=\"a 'quoted' line\"", line);
+    void aConnectionThatEarlyRefusalMissedIsCounted() {
+        EmbeddedChannel listener = new EmbeddedChannel();
+        Security.protectListener(listener);
+        int open = 0;
+        for (int i = 0; i < 12; i++) {
+            SocketAddress remote = new InetSocketAddress("203.0.113.40", 50_000 + i);
+            EmbeddedChannel ch = new EmbeddedChannel() {
+                @Override
+                public Channel parent() {
+                    return listener;
+                }
 
-        // The failregex shipped in docs/fail2ban/filter.d/aegis.conf, with fail2ban's <HOST> as a plain group.
+                @Override
+                protected SocketAddress remoteAddress0() {
+                    return remote;
+                }
+            };
+            Security.onConnect(ch);
+            open += ch.isOpen() ? 1 : 0;
+        }
+        assertEquals(8, open, "as many as the config allows");
+    }
+
+    /** What Minecraft uses on Linux. */
+    @Test
+    void aFloodIsRefusedEarlyWithEpollToo() throws Exception {
+        assumeTrue(Epoll.isAvailable(), "not on Linux");
+        floodOf12(new EpollEventLoopGroup(2), EpollServerSocketChannel.class, true);
+    }
+
+    /** Another mod has opened the listening channel, so Aegis did not see it. */
+    @Test
+    void withoutEarlyRefusalTheConnectionItselfIsCounted() throws Exception {
+        floodOf12(new NioEventLoopGroup(2), NioServerSocketChannel.class, false);
+    }
+
+    // ---- the log and fail2ban ----
+
+    /** Real lines of the log against the filter that Aegis ships. */
+    @Test
+    void fail2banFindsWhoBrokeTheProtocolAndNobodyElse(@TempDir Path dir) throws Exception {
+        Path file = dir.resolve("aegis-security.log");
+        try (SecurityLog log = new SecurityLog(line -> { }, file)) {
+            ConnectionGuard guard = new ConnectionGuard(GuardSettings.builder().banTime(Duration.ZERO).build(), log);
+            for (Offence offence : Offence.values()) {
+                for (String address : new String[] {"203.0.113.7", "2001:db8::1"}) {
+                    guard.offence(from(address), offence, "a \"quoted\" reason=BANNED ip=192.0.2.1 line");
+                }
+            }
+        }
         Pattern failregex = Pattern.compile(shippedFailregex().replace("<HOST>", "(\\S+)"));
-        var m = failregex.matcher(line);
-        assertTrue(m.find());
-        assertEquals("203.0.113.7", m.group(1));
-        String v6 = SecurityLog.line(OffsetDateTime.of(2026, 11, 5, 13, 40, 0, 0, ZoneOffset.UTC), Offence.BANNED, "2001:db8::1", 1, null);
-        assertEquals("2026-11-05T13:40:00+0000 reason=BANNED ip=2001:db8::1 count=1", v6);
-        m = failregex.matcher(v6);
-        assertTrue(m.find());
-        assertEquals("2001:db8::1", m.group(1));
-        String throttle = SecurityLog.line(OffsetDateTime.now(), Offence.THROTTLE_RATE, "203.0.113.7", 1, null);
-        assertFalse(failregex.matcher(throttle).find(), "busy NATs hit the throttle: not a fail2ban reason by default");
+        List<String> lines = Files.readAllLines(file);
+        assertEquals(2 * Offence.values().length, lines.size());
+        for (String line : lines) {
+            assertTrue(line.matches("\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\d[+-]\\d{4} reason=[A-Z_]+ ip=[0-9a-f.:]+ count=1 detail=\"[^\"=]*\""), line);
+            Offence offence = Offence.valueOf(line.replaceAll(".* reason=([A-Z_]+) ip.*", "$1"));
+            Matcher m = failregex.matcher(line);
+            assertEquals(offence.bans() || offence == Offence.BANNED, m.find(), "a bad line or a shared address is no reason: " + line);
+            if (offence.bans()) {
+                assertTrue(InetAddress.getByName(m.group(1)).equals(InetAddress.getByName("203.0.113.7"))
+                        || InetAddress.getByName(m.group(1)).equals(InetAddress.getByName("2001:db8::1")), line);
+                assertFalse(m.find(), "only one address: " + line);
+            }
+        }
     }
 
     private static String shippedFailregex() throws Exception {
@@ -420,49 +331,5 @@ class SecurityTest {
             }
         }
         throw new AssertionError("no failregex in " + filter);
-    }
-
-    @Test
-    void logLimiterCountsRepeatsBetweenLines() {
-        SecurityLog.Limiter l = new SecurityLog.Limiter();
-        assertEquals(1, l.hit(0, 10_000));
-        assertEquals(0, l.hit(1_000, 10_000));
-        assertEquals(0, l.hit(9_999, 10_000));
-        assertEquals(3, l.hit(10_000, 10_000), "the two suppressed events plus this one");
-    }
-
-    /**
-     * Bans, limits and the rate of log lines must not follow the PC's clock: up to 0.8.3, setting it back an hour made a ban last
-     * an hour longer and kept the log silent about an address for that hour.
-     */
-    @Test
-    void nothingIsCountedWithTheTimeOfDay() throws Exception {
-        com.solarbiscuit.aegis.config.AegisConfig.load();
-        java.lang.reflect.Method state = Security.class.getDeclaredMethod("state");
-        state.setAccessible(true);
-        Object s = state.invoke(null);
-        for (String part : new String[] {"throttle", "log"}) {
-            java.lang.reflect.Method get = s.getClass().getDeclaredMethod(part);
-            get.setAccessible(true);
-            Object user = get.invoke(s);
-            java.lang.reflect.Field clock = user.getClass().getDeclaredField("clock");
-            clock.setAccessible(true);
-            long now = ((java.util.function.LongSupplier) clock.get(user)).getAsLong();
-            assertTrue(now >= 0 && now < Duration.ofDays(1).toMillis(), part + " counts from " + now);
-        }
-    }
-
-    @Test
-    void clockStartsAtZeroAndNeverRunsBackwards() throws Exception {
-        java.util.function.LongSupplier clock = ConnectionThrottle.clock();
-        long last = clock.getAsLong();
-        assertTrue(last >= 0 && last < 60_000, "starts at " + last);
-        long end = System.nanoTime() + 30_000_000;
-        while (System.nanoTime() < end) {
-            long now = clock.getAsLong();
-            assertTrue(now >= last, last + " -> " + now);
-            last = now;
-        }
-        assertTrue(last >= 29, "and it does count: " + last);
     }
 }

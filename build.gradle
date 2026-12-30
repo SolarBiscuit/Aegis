@@ -94,6 +94,10 @@ dependencies {
     implementation aegisDeflate
     minecraftLibrary aegisDeflate
     jarJar aegisDeflate
+    def aegisNetty = 'io.github.solarbiscuit:aegis-netty:[0.1.0,0.2.0)'
+    implementation aegisNetty
+    minecraftLibrary aegisNetty
+    jarJar aegisNetty
 
     testImplementation platform('org.junit:junit-bom:5.10.2')
     testImplementation 'org.junit.jupiter:junit-jupiter'
@@ -138,7 +142,7 @@ tasks.named('jar', Jar).configure {
     finalizedBy 'reobfJar'
 }
 
-// The release jar: the mod plus aegis-deflate nested via Jar-in-Jar.
+// The release jar: the mod plus aegis-deflate and aegis-netty nested via Jar-in-Jar.
 tasks.named('jarJar').configure {
     archiveClassifier = ''
     from('.') { include 'LICENSE', 'NOTICE', 'licenses/**' }
@@ -183,6 +187,9 @@ tasks.named('test', Test).configure {
     }
 }
 
+// Also the jars of the included builds: whoever runs the compiled tests without Gradle needs them, and compiling alone does not build them.
+tasks.named('testClasses').configure { dependsOn configurations.testRuntimeClasspath }
+
 tasks.withType(JavaCompile).configureEach {
     options.encoding = 'UTF-8'
     options.release = 17
@@ -193,6 +200,7 @@ tasks.register('writeTestClasspath') {
     dependsOn 'testClasses'
     def out = layout.buildDirectory.file('test-classpath.txt')
     outputs.file out
+    outputs.upToDateWhen { false } // Gradle does not see that a library got another version, and kept the old list
     doLast {
         out.get().asFile.text = sourceSets.test.runtimeClasspath.files.collect { it.absolutePath }.join('\n')
     }

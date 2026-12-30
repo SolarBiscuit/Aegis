@@ -22,7 +22,7 @@ public final class ContainerTestMain {
         LauncherDiscoveryRequest request = bench
                 ? LauncherDiscoveryRequestBuilder.request().selectors(selectClass(PipelineBench.class)).build()
                 : LauncherDiscoveryRequestBuilder.request()
-                        .selectors(selectClass(NativePipelineTest.class), selectClass(PipelineTest.class), selectClass(VarIntsTest.class))
+                        .selectors(selectClass(PipelineTest.class), selectClass(VarIntsTest.class))
                         .build();
         Launcher launcher = LauncherFactory.create();
         SummaryGeneratingListener listener = new SummaryGeneratingListener();

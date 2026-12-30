@@ -2,8 +2,7 @@ package com.solarbiscuit.aegis.mixin.frame;
 
 import org.spongepowered.asm.mixin.Mixin;
 
-import com.solarbiscuit.aegis.net.Headroom;
-
+import io.github.solarbiscuit.aegis.netty.codec.Headroom;
 import io.netty.buffer.ByteBuf;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.handler.codec.MessageToByteEncoder;

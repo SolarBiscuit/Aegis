@@ -11,6 +11,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 import com.solarbiscuit.aegis.net.flush.FlushControl;
 
+import io.github.solarbiscuit.aegis.netty.flush.FlushHandler;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelHandlerContext;
 import net.minecraft.network.Connection;
@@ -37,10 +38,10 @@ public abstract class ConnectionFlushMixin implements FlushControl.Holder {
 
     /** Set on the event loop (channelActive) once the handler is in the pipeline, read by the server thread. */
     @Unique
-    private volatile FlushControl.Handler aegis$flushHandler;
+    private volatile FlushHandler aegis$flushHandler;
 
     @Override
-    public FlushControl.Handler aegis$flushHandler() {
+    public FlushHandler aegis$flushHandler() {
         return this.aegis$flushHandler;
     }
 
@@ -48,7 +49,7 @@ public abstract class ConnectionFlushMixin implements FlushControl.Holder {
     private void aegis$addFlushHandler(ChannelHandlerContext ctx, CallbackInfo ci) {
         if (this.channel != null && this.receiving == PacketFlow.SERVERBOUND && !this.isMemoryConnection()
                 && this.channel.pipeline().get(FlushControl.HANDLER_NAME) == null) {
-            FlushControl.Handler handler = new FlushControl.Handler();
+            FlushHandler handler = new FlushHandler();
             this.channel.pipeline().addFirst(FlushControl.HANDLER_NAME, handler);
             this.aegis$flushHandler = handler;
         }
@@ -57,7 +58,7 @@ public abstract class ConnectionFlushMixin implements FlushControl.Holder {
     /** Before the packet's own task is queued, so a hold's begin is in the queue ahead of its first packet. */
     @Inject(method = "sendPacket", at = @At("HEAD"))
     private void aegis$beforeSend(Packet<?> packet, PacketSendListener listener, CallbackInfo ci) {
-        FlushControl.Handler handler = this.aegis$flushHandler;
+        FlushHandler handler = this.aegis$flushHandler;
         if (handler != null) {
             handler.beforeSend();
         }
@@ -65,9 +66,9 @@ public abstract class ConnectionFlushMixin implements FlushControl.Holder {
 
     @Redirect(method = "tick", at = @At(value = "INVOKE", target = "Lio/netty/channel/Channel;flush()Lio/netty/channel/Channel;", remap = false))
     private Channel aegis$tickFlush(Channel channel) {
-        FlushControl.Handler handler = this.aegis$flushHandler;
+        FlushHandler handler = this.aegis$flushHandler;
         if (handler != null) {
-            handler.onConnectionTick();
+            handler.tick();
             return channel;
         }
         return channel.flush();

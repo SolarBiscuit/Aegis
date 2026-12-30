@@ -10,7 +10,6 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import com.solarbiscuit.aegis.config.AegisConfig;
 import com.solarbiscuit.aegis.mixin.access.CompressionDecoderAccessor;
 import com.solarbiscuit.aegis.mixin.access.CompressionEncoderAccessor;
-import com.solarbiscuit.aegis.net.NativeSupport;
 import com.solarbiscuit.aegis.net.compression.CompressionInstaller;
 
 import io.netty.channel.Channel;
@@ -21,7 +20,7 @@ import net.minecraft.network.Connection;
 import net.minecraft.network.protocol.PacketFlow;
 
 /**
- * Installs Aegis's compression handlers (Krypton) through {@link CompressionInstaller}. A handler from another mod
+ * Installs aegis-netty's compression handlers through {@link CompressionInstaller}. A handler from another mod
  * under "compress"/"decompress" makes this step fall back to vanilla's code.
  */
 @Mixin(Connection.class)
@@ -36,7 +35,7 @@ public abstract class ConnectionCompressionMixin {
     @Inject(method = "setupCompression", at = @At("HEAD"), cancellable = true)
     private void aegis$setupCompression(int threshold, boolean validate, CallbackInfo ci) {
         if (this.channel != null && CompressionInstaller.install(this.channel, this.receiving, threshold, validate,
-                NativeSupport.backend(), AegisConfig.compressionLevel, ConnectionCompressionMixin::aegis$endVanilla)) {
+                AegisConfig.natives, AegisConfig.compressionLevel, ConnectionCompressionMixin::aegis$endVanilla)) {
             ci.cancel();
         }
     }

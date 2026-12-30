@@ -1,5 +1,22 @@
 ## Before each jar rebuild: bump mod_version in gradle.properties (+0.0.1 per change, +0.1.0 when a change adds/removes 500+ lines, +1.0.0 only on request) and prepend an entry here.
 
+Aegis 1.20.1-0.10.0
+2026-12-29
+
+The network pipeline now comes from aegis-netty, a library of our own (https://github.com/SolarBiscuit/aegis-netty), which is inside the jar like aegis-deflate. It replaces about 2,000 lines of the mod, hence 0.10.0. The bytes that are sent are the same as in 0.9.1, and so are the settings and the format of the security log.
+- One compressor for each network thread, not for each player. That saves memory when there are more players than network threads: 500 connections took 0.4 MiB on one thread in the library's test, and 114 MiB with one compressor each.
+- On a server, connections that the throttle refuses are closed before they get a network thread of their own. The setting is still security.connectionThrottle. If another mod opens the port in its own way, the connection is refused a moment later, as before.
+- Small packets below the compression threshold are read about 30 % faster than in 0.9.1 (62 instead of 88 ns on a Ryzen 5 5600X). Everything else is as fast as before.
+- Most of the code that came from Krypton and Velocity is gone. NOTICE says what is left.
+
+What looks different:
+- After the first wrong packet, everything else from that connection is dropped. The security log has one offence per connection, not one for each packet that was still waiting.
+- Three kinds of wrong numbers get another reason in the log. A length or size above 32 bits is BAD_FRAME or BAD_COMPRESSION, and so is a size without any data behind it (BAD_COMPRESSION). They were OVERSIZED_FRAME and COMPRESSION_BOMB. All of them ban, as before. A length above 32 bits could also be cut to a small one and be accepted; it is now refused, as in vanilla.
+- The messages are worded differently, such as "Bad compressed packet: ..." and "Bad frame: ...". The reasons and fields that fail2ban reads are the same. An = in the details becomes a :, so that a client cannot fake an entry.
+- A client that takes too long to log in leaves a line on the console even if the throttle and the log of refused connections are off.
+- /aegis counts compressors per network thread.
+- For other mods: a refused packet is a RejectedDataException, which is a DecoderException, but no longer a CorruptedFrameException.
+
 Aegis 1.20.1-0.9.1
 2026-12-29
 

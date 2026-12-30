@@ -7,12 +7,14 @@ import com.mojang.brigadier.CommandDispatcher;
 import com.solarbiscuit.aegis.compat.ModCompat;
 import com.solarbiscuit.aegis.net.Limits;
 import com.solarbiscuit.aegis.net.NativeSupport;
+import com.solarbiscuit.aegis.net.security.Security;
 
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
 import net.minecraft.network.chat.Component;
 import net.minecraftforge.common.MinecraftForge;
 import net.minecraftforge.event.RegisterCommandsEvent;
+import net.minecraftforge.event.server.ServerStoppedEvent;
 import net.minecraftforge.fml.common.Mod;
 
 @Mod(Aegis.MOD_ID)
@@ -26,6 +28,7 @@ public class Aegis {
             NativeSupport.warmUpAsync();
         }
         MinecraftForge.EVENT_BUS.addListener(this::registerCommands);
+        MinecraftForge.EVENT_BUS.addListener((ServerStoppedEvent event) -> Security.serverStopped());
         LOGGER.info("Aegis loaded ({})", Features.describe());
     }
 

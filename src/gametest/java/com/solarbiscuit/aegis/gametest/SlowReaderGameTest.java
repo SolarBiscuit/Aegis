@@ -8,7 +8,7 @@ import java.util.concurrent.TimeUnit;
 
 import com.solarbiscuit.aegis.Aegis;
 import com.solarbiscuit.aegis.config.AegisConfig;
-import com.solarbiscuit.aegis.net.security.SlowReaderGuard;
+import com.solarbiscuit.aegis.net.Limits;
 
 import io.netty.bootstrap.ServerBootstrap;
 import io.netty.buffer.ByteBuf;
@@ -24,12 +24,12 @@ import net.minecraft.network.protocol.PacketFlow;
 import net.minecraftforge.gametest.GameTestHolder;
 import net.minecraftforge.gametest.PrefixGameTestTemplate;
 
-/** The mixin on Connection.tick: a real connection is watched once more than the soft cap is waiting, and not before. */
+/** The mixin on Connection.tick, with the limits from the config: a real connection is closed above the hard cap, and not before. */
 @GameTestHolder(Aegis.MOD_ID)
 @PrefixGameTestTemplate(false)
 public class SlowReaderGameTest {
     @GameTest(template = "empty")
-    public static void tickWatchesAConnectionThatFallsBehind(GameTestHelper helper) throws Exception {
+    public static void tickClosesAConnectionThatFallsFarBehind(GameTestHelper helper) throws Exception {
         NioEventLoopGroup group = new NioEventLoopGroup(1);
         ByteBuf mib = Unpooled.directBuffer(1 << 20).writeZero(1 << 20);
         try (Socket client = new Socket()) {
@@ -49,21 +49,20 @@ public class SlowReaderGameTest {
             }).sync();
 
             connection.tick();
-            boolean idle = SlowReaderGuard.isWatching(server);
             // One buffer sent many times: this waits on the socket without taking the memory.
-            for (long queued = 0; queued <= AegisConfig.slowReaderSoftCap + (16L << 20); queued += 1 << 20) {
-                server.write(mib.retainedDuplicate());
-            }
-            server.flush();
-            server.eventLoop().submit(() -> {
-            }).sync();
+            long hardCap = Math.max(AegisConfig.slowReaderHardCap, AegisConfig.slowReaderSoftCap + Limits.clientbound());
+            send(server, mib, hardCap - (16L << 20));
             connection.tick();
-            boolean behind = SlowReaderGuard.isWatching(server);
-            long waiting = SlowReaderGuard.pendingBytes(server);
+            send(server, mib, 0);
+            boolean openBelow = server.isOpen();
+            send(server, mib, 32L << 20);
+            boolean openWithoutTick = server.isOpen();
+            connection.tick();
+            boolean closed = server.closeFuture().await(5, TimeUnit.SECONDS);
             server.close().sync();
             listener.close().sync();
-            if (idle || !behind) {
-                helper.fail("watched while idle: " + idle + "; watched with " + waiting + " bytes waiting: " + behind);
+            if (!openBelow || !openWithoutTick || !closed) {
+                helper.fail("open below the hard cap: " + openBelow + "; above it before the tick: " + openWithoutTick + "; closed by the tick: " + closed);
             }
             if (mib.refCnt() != 1) {
                 helper.fail("unsent packets not released: " + (mib.refCnt() - 1));
@@ -73,5 +72,15 @@ public class SlowReaderGameTest {
             group.shutdownGracefully(0, 1, TimeUnit.SECONDS);
         }
         helper.succeed();
+    }
+
+    /** Sends and waits until the Netty thread has done it. */
+    private static void send(Channel channel, ByteBuf mib, long bytes) throws InterruptedException {
+        for (long queued = 0; queued < bytes; queued += 1 << 20) {
+            channel.write(mib.retainedDuplicate());
+        }
+        channel.flush();
+        channel.eventLoop().submit(() -> {
+        }).sync();
     }
 }

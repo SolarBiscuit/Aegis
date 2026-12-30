@@ -7,13 +7,13 @@ import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
-import com.solarbiscuit.aegis.net.security.SlowReaderGuard;
+import com.solarbiscuit.aegis.net.security.Security;
 
 import io.netty.channel.Channel;
 import net.minecraft.network.Connection;
 import net.minecraft.network.protocol.PacketFlow;
 
-/** Looks at a real server connection's unsent data once per tick, whatever state it is in; see {@link SlowReaderGuard}. */
+/** Looks at a real server connection's unsent data once per tick, whatever state it is in; see {@link Security#checkUnsent}. */
 @Mixin(Connection.class)
 public abstract class SlowReaderMixin {
     @Shadow
@@ -29,7 +29,7 @@ public abstract class SlowReaderMixin {
     @Inject(method = "tick", at = @At("TAIL"))
     private void aegis$checkUnsentData(CallbackInfo ci) {
         if (this.channel != null && this.receiving == PacketFlow.SERVERBOUND && !this.isMemoryConnection()) {
-            SlowReaderGuard.check(this.channel);
+            Security.checkUnsent(this.channel);
         }
     }
 }
