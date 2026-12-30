@@ -3,6 +3,19 @@
 Commit messages per built version, newest first. Since 2026-12-23 releases are committed locally as they are finished and
 pushed when they are tested.
 
+## 0.11.0 (2026-12-30)
+
+```
+0.11.0: /aegis stats
+
+- Counts packets, bytes before and after compression, and compression time
+  per kind of packet, mod channel and block entity; also the data that waits
+  to be sent and what each client sends per second.
+- Each Netty thread writes counters of its own, so counting takes 2 to 5 ns
+  per packet. On by default, diagnostics.stats=false turns it off.
+- The bytes sent are the same as in 0.10.0.
+```
+
 ## 0.10.0 (2026-12-29)
 
 ```
