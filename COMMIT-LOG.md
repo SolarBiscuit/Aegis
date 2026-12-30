@@ -3,6 +3,20 @@
 Commit messages per built version, newest first. Since 2026-12-23 releases are committed locally as they are finished and
 pushed when they are tested.
 
+## 0.10.0 (2026-12-29)
+
+```
+0.10.0: the network pipeline comes from aegis-netty
+
+- Framing, compression, flush batching and the protection of connections are
+  aegis-netty's (0.1.0-dev.8), nested in the jar next to aegis-deflate. The
+  bytes sent are the same as in 0.9.1 (new test class WireCheck).
+- One compressor per Netty thread instead of one per player.
+- Refused connections are closed on the listening channel, before they get a
+  pipeline and a thread.
+- Most of the code derived from Krypton and Velocity is gone; see NOTICE.
+```
+
 ## 0.9.1 (2026-12-29)
 
 ```
